@@ -27,8 +27,11 @@
 /**
  * Read SVG file contents, cached per-request so the same icon
  * inlined N times only hits disk once.
+ *
+ * @return string|false  Docblock, not signature — a `string|false` union type
+ *                       is PHP 8.0+ and this file must PARSE on 7.4.
  */
-function _read_svg_cached(string $path): string|false
+function _read_svg_cached(string $path)
 {
     static $cache = [];
     if (!array_key_exists($path, $cache)) {

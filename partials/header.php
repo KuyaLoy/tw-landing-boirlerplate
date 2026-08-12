@@ -5,8 +5,17 @@
   <!-- Basic Meta Tags -->
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="robots" content="index, follow">
-  <link rel="canonical" href="<?= $site_url ?>">
+  <?php
+  // Per-page robots + canonical. A page sets these BEFORE including this
+  // partial, e.g. thankyou.php uses 'noindex, follow'.
+  // Both used to be hardcoded, so EVERY page self-canonicalised to the site
+  // root and the thank-you page was indexable — a duplicate-content signal and
+  // a conversion page in search results.
+  $robots    = isset($robots)    ? $robots    : 'index, follow';
+  $canonical = isset($canonical) ? $canonical : $site_url;
+  ?>
+  <meta name="robots" content="<?= htmlspecialchars($robots, ENT_QUOTES, 'UTF-8') ?>">
+  <link rel="canonical" href="<?= htmlspecialchars($canonical, ENT_QUOTES, 'UTF-8') ?>">
 
   <!-- Open Graph Meta Tags (for social sharing) -->
   <meta property="og:title" content="<?= $site ?>" />
@@ -50,15 +59,24 @@
   <!-- Critical inline CSS: reset, fonts, critical (header + first 2 sections) -->
   <style>
     <?php
-    // Auto-refresh inline CSS when files change (cache busting via file modification time)
-    // Always use minified files for optimal performance
-    $resetFile    = $projectDir . '/assets/css/min/reset.min.css';
-    $fontsFile    = $projectDir . '/assets/css/min/fonts.min.css';
-    $criticalFile = $projectDir . '/assets/css/min/critical.min.css';
-
-    if (file_exists($resetFile)) include($resetFile);
-    if (file_exists($fontsFile)) include($fontsFile);
-    if (file_exists($criticalFile)) include($criticalFile);
+    // Inline the critical CSS (reset + fonts + above-fold) so first paint needs
+    // no extra round trip.
+    //
+    // readfile(), NOT include(). include() runs the file through the PHP parser:
+    // any `<?php` in a .css file would EXECUTE, so write access to
+    // assets/css/min/ became remote code execution. It also meant a stray `<?`
+    // inside a CSS content: string silently corrupted the page.
+    // readfile() streams bytes verbatim — no parsing, and marginally faster.
+    $inlineCss = [
+        $projectDir . '/assets/css/min/reset.min.css',
+        $projectDir . '/assets/css/min/fonts.min.css',
+        $projectDir . '/assets/css/min/critical.min.css',
+    ];
+    foreach ($inlineCss as $cssFile) {
+        if (is_file($cssFile)) {
+            readfile($cssFile);
+        }
+    }
     ?>
   </style>
 
@@ -78,32 +96,29 @@
     <link rel="stylesheet" href="<?= $basePath ?>assets/css/live-edit.css?v=<?= $jscssversion; ?>">
   <?php endif; ?>
 
-  <!-- Fallback for No JavaScript -->
-  <noscript>
-    <link rel="stylesheet" href="<?= $basePath ?>assets/css/min/style.min.css?v=<?= $jscssversion; ?>">
-    <link rel="stylesheet" href="<?= $basePath ?>assets/css/min/responsive.min.css?v=<?= $jscssversion; ?>">
-    <?php if (!empty($useSwiper)): ?>
-      <link rel="stylesheet" href="<?= $basePath ?>assets/css/vendor/swiper-bundle.min.css">
-    <?php endif; ?>
-    <?php if (!empty($useAos)): ?>
-      <link rel="stylesheet" href="<?= $basePath ?>assets/css/vendor/aos.css">
-    <?php endif; ?>
-    <?php if (file_exists($editCssFile) && filesize($editCssFile) > 100): ?>
-      <link rel="stylesheet" href="<?= $basePath ?>assets/css/live-edit.css?v=<?= $jscssversion; ?>">
-    <?php endif; ?>
-  </noscript>
-
   <?php
-  // Always-emitted HTML comment listing any missing config values.
-  // Invisible to users, visible in view-source — useful for debugging deployed
-  // sites that look broken (blank <title>, no captcha, etc.).
-  $configWarnings = get_config_warnings();
+  // NOTE: there used to be a <noscript> block here repeating every stylesheet
+  // <link> above. It was dead weight — those links are already unconditional and
+  // synchronous, so a no-JS browser had already loaded them; <noscript> only
+  // made it fetch and apply the same rules a second time. The pattern is only
+  // needed when CSS loads asynchronously (media="print" onload=…), which this
+  // boilerplate deliberately does not do. Removed: fewer bytes, and one less
+  // hand-maintained list to keep in sync.
+
+  // Config warnings. DEV ONLY — this used to be emitted on production too,
+  // where view-source published a checklist of which security controls were
+  // disabled ("ALLOWED_HOSTS is not set — host header injection protection is
+  // OFF"). That is reconnaissance handed to an attacker. It now requires a dev
+  // host or a valid DEBUG_TOKEN.
+  $configWarnings = (!empty($isDevelopment) || !empty($debugMode))
+      ? get_config_warnings()
+      : [];
   if (!empty($configWarnings)):
   ?>
   <!--
     [CONFIG WARNINGS] (<?= count($configWarnings) ?> issue<?= count($configWarnings) === 1 ? '' : 's' ?>)
     <?php foreach ($configWarnings as $w): ?>
-    - <?= htmlspecialchars(strip_tags($w), ENT_QUOTES | ENT_HTML5, 'UTF-8') ?>
+    - <?= htmlspecialchars($w, ENT_QUOTES | ENT_HTML5, 'UTF-8') ?>
     <?php endforeach; ?>
   -->
   <?php endif; ?>

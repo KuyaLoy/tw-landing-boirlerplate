@@ -1,4 +1,19 @@
 <?php
+// ----------------------------------------------
+// Minimum PHP version guard — MUST be the first executable statement.
+// ----------------------------------------------
+// This runs before config/functions.php pulls in image.php, which uses the
+// null-coalescing assignment operator (??=, PHP 7.4+). A parse error cannot be
+// caught at runtime — PHP parses an entire file before executing any of it —
+// so the only way to fail gracefully on an older host is to exit here, before
+// that file is ever required. Do not move this below the require lines.
+if (version_compare(PHP_VERSION, '7.4.0', '<')) {
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=UTF-8');
+    exit("This site requires PHP 7.4 or newer. This server is running PHP " . PHP_VERSION . ".\n"
+       . "In cPanel: Software > MultiPHP Manager (or Select PHP Version).\n");
+}
+
 // Load .env helpers FIRST so secrets can be pulled from outside source control
 require_once(__DIR__ . '/env.php');
 
@@ -74,9 +89,33 @@ if ($hostName === '') {
 }
 $host = $hostName . $port;
 
-// Error reporting — dev verbose, prod silent. ?debug=1 forces verbose.
+// ----------------------------------------------
+// Error reporting — verbose in dev, silent in production.
+// ----------------------------------------------
+// SECURITY: ?debug=1 used to enable full error display on ANY host, including
+// production. That leaks absolute filesystem paths, stack traces, SMTP errors
+// and database-shaped detail to anyone who appends it to a URL.
+//
+// Debug on a production host now requires a shared secret. Set in .env:
+//     DEBUG_TOKEN=some-long-random-string
+// then visit  https://site.com/?debug=some-long-random-string
+// With DEBUG_TOKEN unset (the default), ?debug is inert in production.
+//
+// On local dev hosts (localhost / .test / .local / 192.168.*) errors are always
+// visible and no token is needed.
 $isDevelopment = $isLocalDev;
-$debugMode     = isset($_GET['debug']) && $_GET['debug'] == '1';
+
+$debugMode = false;
+if ($isDevelopment) {
+    // Any ?debug value turns it on locally — convenience, no secret involved.
+    $debugMode = isset($_GET['debug']) && $_GET['debug'] !== '';
+} else {
+    $debugToken = (string) env('DEBUG_TOKEN', '');
+    if ($debugToken !== '' && isset($_GET['debug'])) {
+        // hash_equals is constant-time — avoids leaking the token via timing.
+        $debugMode = hash_equals($debugToken, (string) $_GET['debug']);
+    }
+}
 
 if ($isDevelopment || $debugMode) {
     error_reporting(E_ALL);
@@ -99,18 +138,55 @@ $jscssversion = max($cssTime, $jsTime) ?: time();
 // Site-wide config
 $site = "";
 
-// Determine protocol — $host was already validated at the top of this file
-$protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http';
+// ----------------------------------------------
+// Protocol detection — proxy aware
+// ----------------------------------------------
+// $_SERVER['HTTPS'] is only set by the web server that terminates TLS. Behind
+// Cloudflare, a load balancer, or any reverse proxy, PHP sees plain HTTP and
+// the old check produced http:// canonical URLs, http:// og:url, and an
+// http:// logo in the notification email (mixed-content warning in Gmail).
+//
+// Checked in order: direct TLS, then port 443, then the proxy header.
+// X-Forwarded-Proto is client-controllable if you are NOT behind a proxy, but
+// it can only ever upgrade http -> https here, never downgrade, so the worst
+// case is an https:// URL on an http:// site. Some SAPIs report HTTPS as '1'.
+$protocol = 'http';
+if (!empty($_SERVER['HTTPS']) && strtolower($_SERVER['HTTPS']) !== 'off') {
+    $protocol = 'https';
+} elseif (isset($_SERVER['SERVER_PORT']) && (int) $_SERVER['SERVER_PORT'] === 443) {
+    $protocol = 'https';
+} elseif (!empty($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+    // May be a comma-separated chain ("https,http") — the first hop is the client's
+    $fwd = strtolower(trim(explode(',', $_SERVER['HTTP_X_FORWARDED_PROTO'])[0]));
+    if ($fwd === 'https') {
+        $protocol = 'https';
+    }
+}
 
 // Dynamic base path - works in subfolder, subdomain, main domain, local
 // Compares project root against DOCUMENT_ROOT so it's correct from ANY entry script
 // (index.php, thankyou.php, partials/form.php — doesn't matter)
-$docRoot = realpath($_SERVER['DOCUMENT_ROOT']);
-if ($projectDir && $docRoot && stripos($projectDir, $docRoot) === 0) {
-    $basePath = str_replace('\\', '/', substr($projectDir, strlen($docRoot)));
-    $basePath = ($basePath === '' || $basePath === '/') ? '/' : '/' . trim($basePath, '/') . '/';
-} else {
-    $basePath = '/';
+$docRoot = realpath($_SERVER['DOCUMENT_ROOT'] ?? '');
+
+// Normalise separators so the comparison behaves the same on Windows and Linux.
+$projectDirN = $projectDir ? str_replace('\\', '/', $projectDir) : '';
+$docRootN    = $docRoot    ? str_replace('\\', '/', rtrim($docRoot, '/\\')) : '';
+
+$basePath = '/';
+if ($projectDirN !== '' && $docRootN !== '') {
+    // A bare prefix test matches too much: DOCUMENT_ROOT of /home/u/public_html
+    // also "matches" a project at /home/u/public_html2/site, yielding "2/site".
+    // Require either an exact match or a real directory boundary after it.
+    $isSame  = ($projectDirN === $docRootN);
+    $isUnder = (strpos($projectDirN, $docRootN . '/') === 0);
+
+    if ($isSame || $isUnder) {
+        $rel      = substr($projectDirN, strlen($docRootN));
+        $basePath = ($rel === '' || $rel === '/') ? '/' : '/' . trim($rel, '/') . '/';
+    }
+    // If neither matched, $basePath stays '/'. That happens on hosts where
+    // public_html is a symlink and the two realpath() results diverge — see
+    // get_config_warnings(), which flags it rather than failing silently.
 }
 
 // Base URLs (includes subfolder path)
@@ -156,6 +232,22 @@ elseif ($len >= 2) {
 
 $no_reply_email      = 'no-reply@' . $emailDomain;
 $href_no_reply_email = 'mailto:' . $no_reply_email;
+
+// ----------------------------------------------
+// Form validation + email copy
+// ----------------------------------------------
+// Phone validation is AUSTRALIAN ONLY. Every project built on this boilerplate
+// is AU. The value is compared against a digits-only string (all spaces, +,
+// brackets and dashes are stripped first in partials/form.php).
+//   0[23478] = valid AU second digit — 04xx mobile, 02/03/07/08 landline
+// Note the character class is [23478], NOT [2|3|4|7|8]: inside [] a pipe is a
+// literal character, so the second form would also match "0|12345678".
+$phone_pattern = '/^0[23478]\d{8}$/';
+$phone_error   = 'Please enter a valid Australian phone number (10 digits, starting 0).';
+
+// Subject line for the notification email. {name} is replaced with the sender.
+// Avoid spam-weighted words here ("free", "urgent", "loan", "$$$").
+$email_subject = 'New enquiry from {name}';
 
 // Google reCAPTCHA keys — loaded from .env (see .env.example)
 // Variable names kept for backward compatibility with form.php / footer.php

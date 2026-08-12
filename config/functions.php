@@ -104,5 +104,184 @@ function get_config_warnings(): array
         }
     }
 
+    // ---- What this specific host can actually do ----
+    foreach (get_runtime_capabilities() as $c) {
+        $warnings[] = $c;
+    }
+
     return $warnings;
+}
+
+
+/**
+ * Report what the CURRENT server can actually do.
+ *
+ * Why this exists: these landing pages are usually deployed into a subfolder of
+ * a client's existing website, so the PHP version and extension set belong to
+ * that site and are not ours to change. The boilerplate therefore feature-DETECTS
+ * rather than version-gates, and reports what it found — so you can see that
+ * (say) AVIF is off on this host instead of wondering why images look heavier
+ * than they did locally.
+ *
+ * Feature-detect, don't version-detect: PHP 8.1 does NOT guarantee AVIF.
+ * imageavif() exists only if GD was compiled against libavif, which plenty of
+ * 8.1 and 8.2 hosts were not.
+ *
+ * @return string[]  Human-readable lines; empty means nothing worth saying.
+ */
+function get_runtime_capabilities(): array
+{
+    global $projectDir, $basePath, $emailDomain, $isDevelopment, $debugMode;
+
+    $out = [];
+
+    // ---- PHP version ----
+    if (version_compare(PHP_VERSION, '8.1.0', '<')) {
+        $out[] = '[Runtime] PHP ' . PHP_VERSION . ' — below the recommended 8.1. The site works, '
+               . 'but AVIF conversion is unavailable. If you control the host: '
+               . 'cPanel > MultiPHP Manager.';
+    }
+
+    // ---- Image pipeline ----
+    $hasGd   = function_exists('imagecreatefromjpeg');
+    $hasWebp = function_exists('imagewebp');
+    $hasAvif = function_exists('imageavif');
+
+    if (!$hasGd) {
+        $out[] = '[Runtime] GD is not available — imgx() serves original JPEG/PNG only, no WebP '
+               . 'or AVIF. Ask the host to enable the gd extension.';
+    } else {
+        $missingFmt = [];
+        if (!$hasWebp) $missingFmt[] = 'WebP';
+        if (!$hasAvif) $missingFmt[] = 'AVIF';
+        if (!empty($missingFmt)) {
+            $out[] = '[Runtime] GD present but built without ' . implode(' or ', $missingFmt)
+                   . ' — those formats will not be generated on this host.';
+        }
+    }
+
+    // ---- Outbound HTTP (reCAPTCHA verification) ----
+    if (!function_exists('curl_init')) {
+        if (ini_get('allow_url_fopen')) {
+            $out[] = '[Runtime] ext-curl missing — reCAPTCHA verification is using the '
+                   . 'file_get_contents fallback. Works, but slower and less robust.';
+        } else {
+            $out[] = '[Runtime] CRITICAL: no ext-curl AND allow_url_fopen is off — reCAPTCHA '
+                   . 'cannot be verified, so EVERY form submission will be rejected. Ask the '
+                   . 'host to enable the curl extension.';
+        }
+    }
+
+    // ---- $basePath sanity ----
+    // On hosts where public_html is a symlink, the two realpath() calls in
+    // config.php diverge and $basePath silently falls back to '/', which breaks
+    // every asset URL in a subfolder install. Detect it rather than fail quietly.
+    if (!empty($projectDir) && $basePath === '/') {
+        $docRoot = realpath($_SERVER['DOCUMENT_ROOT'] ?? '');
+        $pd = str_replace('\\', '/', $projectDir);
+        $dr = $docRoot ? str_replace('\\', '/', rtrim($docRoot, '/\\')) : '';
+        if ($dr !== '' && $pd !== $dr) {
+            $out[] = '[Runtime] $basePath resolved to "/" but the project directory is not '
+                   . 'DOCUMENT_ROOT. If this site lives in a subfolder, asset URLs will 404 — '
+                   . 'usually means public_html is a symlink.';
+        }
+    }
+
+    // ---- Email deliverability (dev/debug only — needs DNS lookups) ----
+    // Never runs in production, so a slow resolver can't delay a page render.
+    if ((!empty($isDevelopment) || !empty($debugMode)) && function_exists('dns_get_record')) {
+        foreach (get_email_dns_warnings((string) ($emailDomain ?? '')) as $w) {
+            $out[] = $w;
+        }
+    }
+
+    return $out;
+}
+
+
+/**
+ * Check whether mail() from this server is likely to survive SPF/DMARC.
+ *
+ * This is the dominant real-world deliverability failure for a landing page in a
+ * subfolder of a client's site. The From: address is derived from the host, so a
+ * page on client.com sends as no-reply@client.com. If that client's email is
+ * hosted at Google Workspace or Microsoft 365 — most are — their SPF record
+ * authorises Google's or Microsoft's servers, NOT the cPanel box this page sits
+ * on. mail() then fails SPF, DKIM cannot align, and a p=quarantine or p=reject
+ * DMARC policy junks or bounces the notification. Leads vanish silently.
+ *
+ * Deliberately a heuristic: it matches known mail-host includes rather than
+ * fully evaluating SPF, which would need recursive resolution plus this server's
+ * own egress IP. The goal is to say "fill in SMTP_* on this one" at deploy time
+ * instead of finding out via a lead that never arrived.
+ *
+ * @return string[]
+ */
+function get_email_dns_warnings(string $domain): array
+{
+    $out = [];
+    if ($domain === '' || strpos($domain, '.') === false) {
+        return $out;
+    }
+    // Already using authenticated SMTP — none of this applies.
+    if (trim((string) env('SMTP_HOST', '')) !== '') {
+        return $out;
+    }
+
+    $txt = @dns_get_record($domain, DNS_TXT);
+    if (!is_array($txt)) {
+        return $out;
+    }
+
+    $spf = '';
+    foreach ($txt as $rec) {
+        $val = isset($rec['txt']) ? $rec['txt'] : '';
+        if (stripos($val, 'v=spf1') === 0) {
+            $spf = strtolower($val);
+            break;
+        }
+    }
+
+    if ($spf === '') {
+        $out[] = '[Email] No SPF record found for ' . $domain . ' — deliverability will be '
+               . 'unpredictable. Ask the host to add one, or configure SMTP_* in .env.';
+    } else {
+        $externalHosts = [
+            '_spf.google.com'            => 'Google Workspace',
+            'spf.protection.outlook.com' => 'Microsoft 365',
+            '_spf.mail.yahoo.com'        => 'Yahoo',
+            'spf.messagingengine.com'    => 'Fastmail',
+            '_spf.zoho.com'              => 'Zoho',
+            'sendgrid.net'               => 'SendGrid',
+            'mailgun.org'                => 'Mailgun',
+        ];
+        foreach ($externalHosts as $needle => $label) {
+            if (strpos($spf, $needle) !== false) {
+                $out[] = '[Email] SPF for ' . $domain . ' includes ' . $needle . ' — this domain\'s '
+                       . 'mail is hosted at ' . $label . ', not on this web server. mail() will '
+                       . 'likely FAIL SPF here and land in spam. Fill in SMTP_* in .env.';
+                break;
+            }
+        }
+    }
+
+    $dmarcTxt = @dns_get_record('_dmarc.' . $domain, DNS_TXT);
+    if (is_array($dmarcTxt)) {
+        foreach ($dmarcTxt as $rec) {
+            $val = strtolower(isset($rec['txt']) ? $rec['txt'] : '');
+            if (strpos($val, 'v=dmarc1') === 0) {
+                if (strpos($val, 'p=reject') !== false) {
+                    $out[] = '[Email] DMARC for ' . $domain . ' is p=reject — mail failing '
+                           . 'SPF/DKIM is REJECTED outright, not delivered to spam. '
+                           . 'Authenticated SMTP is effectively required.';
+                } elseif (strpos($val, 'p=quarantine') !== false) {
+                    $out[] = '[Email] DMARC for ' . $domain . ' is p=quarantine — failing mail '
+                           . 'goes straight to the spam folder.';
+                }
+                break;
+            }
+        }
+    }
+
+    return $out;
 }

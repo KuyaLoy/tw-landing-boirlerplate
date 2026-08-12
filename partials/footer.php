@@ -1,7 +1,14 @@
   <!-- ===== reCAPTCHA v3 loader & refresher =====
        Skipped on thankyou.php (the form is already submitted, no token needed).
-       Set $isThankYou = true before including this partial to skip. -->
-  <?php if (empty($isThankYou)): ?>
+       Set $isThankYou = true before including this partial to skip.
+
+       ALSO skipped when RECAPTCHA_SITE_KEY is empty. Previously the loader ran
+       regardless, so a fresh project with no keys yet fetched ~60 KB from
+       Google, threw "Invalid reCAPTCHA client id: " into the console on every
+       page load, and started a 60-second setInterval that could never succeed.
+       The dev config-warning banner already tells you the key is missing —
+       that's the right channel for it, not a console exception. -->
+  <?php if (empty($isThankYou) && !empty($recaptcha_client_secret)): ?>
   <script>
       (function() {
           let recaptchaLoaded = false;

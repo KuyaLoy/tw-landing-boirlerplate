@@ -78,8 +78,15 @@ function _cached_imagesize(string $path)
  *
  *   _resolve_image_path('hero', '/abs/assets/images/', ['png','jpg','jpeg'])
  *     → 'hero.jpg' if /abs/assets/images/hero.jpg exists
+ *
+ * @return string|false  Declared in the docblock, NOT the signature: a
+ *                       `string|false` union type is PHP 8.0+, and this file
+ *                       must PARSE on PHP 7.4 (many landing pages are deployed
+ *                       into a subfolder of a client site whose PHP version we
+ *                       don't control). A union type there is a fatal
+ *                       ParseError that takes down the entire page.
  */
-function _resolve_image_path(string $src, string $baseDir, array $exts): string|false
+function _resolve_image_path(string $src, string $baseDir, array $exts)
 {
     $basename = pathinfo($src, PATHINFO_FILENAME);
     $dir      = dirname($src) !== '.' ? dirname($src) . '/' : '';
@@ -119,6 +126,13 @@ function _dev_comment(string $msg): void
  */
 function convertToWebp(string $sourcePath, string $destPath, int $quality = 85): bool
 {
+    // MUST be guarded. GD can be compiled without WebP support, and calling a
+    // missing function throws an Error — which `@` does NOT suppress in PHP 8,
+    // and which `catch (Exception)` does not catch. Unguarded, any page calling
+    // imgx() returns a 500 on such a host. (convertToAvif already guarded; this
+    // one didn't, which was the asymmetry.)
+    if (!function_exists('imagewebp')) return false;
+
     $img = _load_gd_image($sourcePath);
     if (!$img) return false;
     $ok = @imagewebp($img, $destPath, $quality);

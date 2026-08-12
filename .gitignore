@@ -40,3 +40,11 @@ lerna-debug.log*
 *.tmp
 .cache/
 
+# Scratch folder used when a stale .git/*.lock has to be moved aside
+# (some tooling can move files but not delete them). Safe to delete by hand.
+_to_delete/
+_captest*
+
+# Commit message scratch file
+COMMIT_MSG.txt
+

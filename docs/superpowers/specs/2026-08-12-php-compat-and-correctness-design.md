@@ -71,6 +71,39 @@ Image encoding, measured with sharp on a 1600×900 photographic source:
 The 1231 ms figure drives the image architecture below. GD's AVIF encoder is
 typically slower than sharp's, so treat it as a floor.
 
+Email deliverability, measured by reconstructing the exact message the `mail()`
+path emits and scoring it with SpamAssassin:
+
+| Message | Score (threshold 5.0) | Rules firing |
+|---|---|---|
+| Current `mail()` output | **3.4** | `FREEMAIL_FORGED_REPLYTO` 2.5 · `MIME_HTML_ONLY` 0.1 · `DKIM_ADSP_NXDOMAIN` 0.8\* |
+| With the changes below | **0.8** | `DKIM_ADSP_NXDOMAIN` 0.8\* only |
+
+\* `DKIM_ADSP_NXDOMAIN` is a test-harness artifact — the fixture domain does not
+resolve. On a real domain it does not fire, making the effective before/after
+**2.6 → 0.0**.
+
+`FREEMAIL_FORGED_REPLYTO` alone was 73% of the score, and it fires on every
+submission where the lead uses a free provider.
+
+The rule's own definition explains why it is weighted so heavily:
+
+```
+meta   FREEMAIL_FORGED_REPLYTO  __freemail_hdr_replyto && !FREEMAIL_FROM && !__freemail_safe
+score  FREEMAIL_FORGED_REPLYTO  1.199  2.503  1.204  2.095
+```
+
+"Reply-To is freemail, From is a business domain" is the classic phishing
+signature — a spoofed corporate From with replies redirected to a personal free
+account. This form produces that exact shape for entirely legitimate reasons.
+The four scores are SpamAssassin's score sets; a production server with Bayes
+and network tests runs set 3, so the real-world cost is **2.1–2.5**.
+
+**How often this fires, measured against live data.** Lead addresses from four
+of this boilerplate's deployed projects: `…@gmail.com`, `…@live.com`,
+`…@aol.com`, `…@live.com.au` — 4 of 4 freemail. The penalty applies to
+effectively every notification, not an unlucky subset.
+
 ---
 
 ## Architecture
@@ -149,7 +182,139 @@ future FTP path produce byte-identical servers. `.gitignore` needs no change —
 it does not currently exclude them — but `.gitattributes` must mark `.webp` and
 `.avif` binary so the new `eol=lf` normalisation never touches them.
 
-### 4. Capability reporting
+### 4. Email deliverability
+
+The transport choice is unchanged: `mail()` by default, SMTP when `SMTP_HOST` is
+set. What changes is the message itself and the diagnostics around it. Four
+changes, in measured-impact order.
+
+**a. Smart `Reply-To` (worth 2.5 points).** Today `form.php:335` always sets
+`Reply-To: <lead email>`. When the lead is on a freemail provider that mismatches
+the `no-reply@<clientdomain>` From address, which SpamAssassin reads as forgery.
+
+New behaviour — set `Reply-To` only when the lead's domain is *not* freemail:
+
+```
+lead domain ∉ freemail list  → Reply-To: <lead>        (no penalty, full convenience)
+lead domain ∈ freemail list  → no Reply-To header;
+                               "Reply to this lead: <address>" rendered as the
+                               first line of the email body, as a mailto: link
+```
+
+The address is never lost — it moves from a header into a prominent, clickable
+body line. Freemail list: gmail, googlemail, yahoo (all ccTLDs), hotmail, outlook,
+live, msn, aol, icloud, me, mac, proton, protonmail, gmx, yandex, mail.ru,
+zoho, fastmail, tutanota, hey.com. Stored in `config/config.php` so it is
+editable per project.
+
+**b. `multipart/alternative` with a real plain-text part.** The SMTP path already
+builds `AltBody` (`form.php:104`); the `mail()` path — the one actually used —
+sends HTML only. Both transports converge on the same two-part message. Small
+SpamAssassin gain, larger real-world gain: Gmail weighs a genuine text part more
+heavily than SpamAssassin does. The text part is authored, not `strip_tags()`
+output, so it reads properly.
+
+**c. Encoding.** Replace `Content-Transfer-Encoding: 8bit` with
+`quoted-printable`, wrapped at 76 characters. 8bit requires the receiving MTA to
+advertise 8BITMIME; QP is universally safe. Wrapping at 76 also clears
+`MIME_QP_LONG_LINE`.
+
+**d. Drop `X-Mailer: PHP/<version>`.** The comment at `form.php:339` claims a
+missing X-Mailer is penalised; advertising the exact PHP version is the greater
+risk. Omit it, or let `config.php` set a neutral value.
+
+**SPF / DMARC probe — the part SpamAssassin cannot see.** This is the dominant
+real-world failure mode for the subfolder deployment shape. `From:` is derived
+from the host, so a page in a subfolder of `client.com` sends as
+`no-reply@client.com`. If that client's email is on Google Workspace or
+Microsoft 365 — most are — their SPF authorises Google's or Microsoft's servers,
+not the cPanel box the landing page sits on. `mail()` then fails SPF, DKIM
+cannot align, and a `p=quarantine` or `p=reject` DMARC policy junks or bounces
+the message. Those receiving-server penalties stack on top of the content score.
+
+So `get_runtime_capabilities()` gains a DNS probe, executed only in the warnings
+path and cached:
+
+- `dns_get_record($emailDomain, DNS_TXT)` → locate `v=spf1 …`
+- `dns_get_record('_dmarc.' . $emailDomain, DNS_TXT)` → locate `v=DMARC1; p=…`
+
+It reports rather than resolves SPF recursively:
+
+```
+[Email] SPF for client.com includes _spf.google.com — this domain's mail is hosted
+        at Google. mail() from this server will likely fail SPF. Set SMTP_* in .env.
+[Email] DMARC for client.com is p=reject — failing mail will be rejected, not junked.
+[Email] No SPF record found for client.com — deliverability will be unpredictable.
+```
+
+Deliberately a heuristic, matched against the known-host include list
+(`_spf.google.com`, `spf.protection.outlook.com`, `_spf.mail.yahoo.com`,
+`spf.messagingengine.com`, `_spf.zoho.com`). Full SPF evaluation requires
+recursive resolution and the server's own egress IP; that is out of proportion
+to the goal, which is to tell you *"fill in SMTP on this one"* at deploy time
+instead of when a lead goes missing.
+
+### 5. Email template extraction
+
+Today the notification email's HTML lives in heredoc strings inside
+`partials/form.php`, interleaved with `header_safe()`, reCAPTCHA verification,
+honeypot checks, and transport selection. Presentation and security occupy the
+same 380-line file.
+
+This matters because of how the boilerplate is actually used. The per-project
+workflow is: design the landing page, then instruct an AI assistant to *"connect
+the form to the HTML"* — which rewires the form fields and redesigns the
+notification email to match that client's branding. Under the current structure
+that instruction requires editing presentation markup embedded inside the
+security-critical handler.
+
+Extract to `partials/email-template.php`:
+
+```
+render_email_html(array $fields, array $meta): string
+  $fields — ordered [label => value], already escaped by the caller
+  $meta   — ['site', 'logoUrl', 'baseUrl', 'year', 'replyToNotice']
+```
+
+`form.php` retains validation, sanitisation, header construction, and transport
+selection, and calls the template for the body. `replyToNotice` carries the
+freemail reply line (§4a) so the template controls its placement and styling
+rather than having it injected.
+
+**What actually varies per project** — established by comparing four live
+deployments, which are otherwise pixel-identical in layout:
+
+| Variable | Source |
+|---|---|
+| Header bar background | client brand |
+| Footer bar background + text colour | client brand (one of the four uses a dark footer) |
+| Logo | `assets/images/logo.png` |
+| Copy — request noun, sign-off name, follow-up line | client |
+
+These are written directly into the template by the AI when the form is wired to
+the page. They are deliberately **not** config variables: the surface is small,
+it changes once per project, and a config indirection would add a second place
+to look without removing any work.
+
+The contract the template must honour:
+
+- Every value in `$fields` is pre-escaped; the template must not re-escape.
+- The template returns a string; it must not echo or set headers.
+- The plain-text alternative (§4b) is generated from `$fields` directly, not by
+  stripping tags from the returned HTML — so a redesign can never silently
+  degrade the text part.
+
+**Brand tokens were considered and rejected.** An earlier iteration proposed
+parsing `--brand-*` from `critical.css` at build time into a
+`config/brand-tokens.php`. It is unnecessary: the AI redesigning the email is
+already reading the page design and will write the correct values directly. A
+generated token file would be a second source of truth that can drift from the
+CSS whenever someone edits colours on a live server without rebuilding.
+
+The `"connect the form to the HTML"` instruction itself is a repeatable workflow
+and a natural candidate for a project skill — deferred to sub-project 4.
+
+### 6. Capability reporting
 
 `get_config_warnings()` in `config/functions.php` already renders as a dev-only
 red banner and an always-present HTML comment near `</head>`. It is extended
@@ -179,6 +344,31 @@ and nobody rebuilds — today nothing anywhere reports this.
 - `htmlspecialchars()` on every value interpolated into the email HTML (defect 8).
 - Move the phone pattern to `config/config.php` as `$phone_pattern`, defaulting
   to the current AU rule, overridable per client.
+- Smart `Reply-To` — set only for non-freemail lead domains; otherwise render the
+  address as the first body line (architecture §4a).
+- Build `multipart/alternative` in the `mail()` path with an authored plain-text
+  part, matching what the SMTP path already does (§4b).
+- `Content-Transfer-Encoding: quoted-printable`, wrapped at 76 chars (§4c).
+- Remove the `X-Mailer: PHP/<version>` header (§4d).
+- Make the subject template a `config.php` value rather than the hardcoded
+  "New Loan Request from …" — it is boilerplate text on a non-loan project.
+- Move the email HTML out to `partials/email-template.php` (§5); retain
+  validation, sanitisation, headers and transport here.
+
+### `partials/email-template.php` (new)
+- `render_email_html(array $fields, array $meta): string` — presentation only.
+- Ships the **house style** as its default, not the current `#CAB644` mustard
+  header. Reference implementations from four live projects (Nexus Psychology,
+  Sameday Gutter Cleaning, Flowsafe Plumbing, Mr Grout) are the same layout every
+  time: dark header bar, centred logo, "Dear Team," greeting, bordered detail
+  table, follow-up line, sign-off, footer bar. Only four things vary between
+  them — header background, footer background, logo, and copy strings.
+- Logo `<img>` carries `width`, `height`, and an inline `color` /
+  `font-size` / `font-weight` style. `color` on an `<img>` styles its **alt
+  text**: Outlook blocks remote images by default, so on a dark header bar the
+  logo otherwise degrades to dark-on-dark — an empty coloured band. Styled alt
+  text renders the company name in white instead. Explicit `height` prevents
+  reflow as the logo loads.
 
 ### `config/image.php`
 - Drop the union return type, keep it as `@return` (defect 3).
@@ -203,6 +393,8 @@ and nobody rebuilds — today nothing anywhere reports this.
 
 ### `config/functions.php`
 - Add `get_runtime_capabilities()`; fold its output into `get_config_warnings()`.
+- Add the SPF / DMARC DNS probe (§4), cached and confined to the warnings path so
+  it never sits in the request path of a normal page render.
 
 ### `build.js`
 - New image conversion step (sharp).
@@ -245,6 +437,8 @@ and nobody rebuilds — today nothing anywhere reports this.
 | GD without WebP | Pre-built `.webp` still served; no runtime encode attempted. Reported. |
 | ext-curl absent | reCAPTCHA verification via `file_get_contents` stream context. Reported. |
 | Neither curl nor `allow_url_fopen` | Form fails with an explicit message; no 500. |
+| DNS probe times out or `dns_get_record` disabled | Probe skipped silently; all other warnings still render. Never blocks a page. |
+| Lead email on a freemail domain | `Reply-To` omitted; address rendered as the first body line instead. |
 | Image with no pre-built variants | Runtime WebP encode once, or original served. Reported under `[Assets]`. |
 | SMTP send failure | Unchanged — `error_log`, `false` return, user-facing message. |
 
@@ -272,6 +466,16 @@ Manual verification before this sub-project is considered done:
 - Submit with `0|12345678` as the phone number; confirm rejection.
 - Submit with `<script>alert(1)</script>` in a text field; confirm the received
   email renders it as literal text.
+- Score the generated message with SpamAssassin from a `gmail.com` lead address
+  and from a business lead address; confirm `FREEMAIL_FORGED_REPLYTO` and
+  `MIME_HTML_ONLY` do not fire in either, and that the business-domain case still
+  carries a `Reply-To` header.
+- View the received email in Gmail and Outlook; confirm the plain-text part is
+  present (Gmail → Show original) and the freemail "Reply to this lead" line is
+  clickable.
+- View in Outlook **with remote images blocked** (the default for unknown
+  senders); confirm the header bar shows the company name in readable light alt
+  text rather than an empty coloured band.
 - Extract a packaged ZIP; confirm no `assets/css/source/`, no `build.js`, no
   `README.md`, and that `.webp`/`.avif` are present.
 - Deploy to a subfolder of an Apache 2.4 host; confirm `.env` returns 403 and the
@@ -290,7 +494,11 @@ Deliberately excluded; each is a later sub-project:
   font weight trimming, reCAPTCHA loader scoping.
 - **GitHub Actions → cPanel FTP deploy.** `.gitattributes` here is the
   prerequisite; without it every push re-uploads all 45 files.
-- **Claude/superpowers skills in the template.**
+- **Claude/superpowers skills in the template** — including turning the
+  `"connect the form to the HTML"` workflow into a project skill that rewires
+  fields, redesigns `partials/email-template.php` to match the client's brand,
+  and leaves the security path in `form.php` untouched.
+- **Brand token generation from `critical.css`** — considered and rejected in §5.
 - **A `config/compat.php` abstraction layer** — considered and rejected as
   premature for three version-sensitive lines and three `function_exists` probes.
   `get_config_warnings()` is the right home.

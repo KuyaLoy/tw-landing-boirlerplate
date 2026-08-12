@@ -206,11 +206,36 @@ async function buildAll() {
 
 // ========== PACKAGING ==========
 
+// Anything matched here is kept OUT of the production ZIP.
+// Patterns are tested against the file/dir name AND each path segment,
+// so a bare name like /^docs$/ excludes the whole directory.
 const excludePatterns = [
-  /^\.git$/, /^node_modules$/, /^build$/, /^\.DS_Store$/, /^Thumbs\.db$/,
-  /^desktop\.ini$/, /^\.env$/, /^\.env\./, /^\.vscode$/, /^\.idea$/,
+  // --- VCS / dependencies / previous builds ---
+  /^\.git$/, /^\.github$/, /^\.gitattributes$/, /^node_modules$/, /^build$/,
+
+  // --- OS / editor junk ---
+  /^\.DS_Store$/, /^Thumbs\.db$/, /^desktop\.ini$/, /^\.vscode$/, /^\.idea$/,
   /\.log$/, /\.tmp$/, /\.swp$/, /\.swo$/, /~$/, /\.cache$/,
-  /\.css\.map$/, /\.js\.map$/, /^package-lock\.json$/,
+
+  // --- secrets ---
+  // .env and any local override are excluded, but .env.example MUST ship:
+  // the cPanel deploy step is "copy .env.example -> .env and fill it in".
+  // (The old /^\.env\./ pattern silently excluded .env.example too.)
+  /^\.env$/, /^\.env\.local$/, /^\.env\..*\.local$/, /^\.env\.production$/,
+
+  // --- build inputs: the server runs the compiled min/ output, never the source ---
+  /^source$/,              // assets/css/source, assets/js/source
+  /^build\.js$/, /^package\.json$/, /^package-lock\.json$/,
+  /\.css\.map$/, /\.js\.map$/,
+  /^\.editorconfig$/, /^\.nvmrc$/,
+
+  // --- AI tooling + docs: authoring-time only, and they leak internals ---
+  /^\.claude$/, /^claude-config$/, /^CLAUDE\.md$/,
+  /^PROJECT-NOTES\.md$/, /^PROJECT-NOTES\.template\.md$/,
+  /^docs$/, /^README\.md$/,
+
+  // --- backup folders created by asset-optimisation skills ---
+  /^_backup/,
 ];
 
 function shouldExclude(filePath, relativePath) {

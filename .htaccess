@@ -1,12 +1,19 @@
 # ----------------------------------------------
 # Universal .htaccess — Local + Staging + Live
 # ----------------------------------------------
+# NOTE: this boilerplate is often deployed into a SUBFOLDER of a client's
+# existing website. Directives here apply to this folder and below only, and
+# inherit whatever the parent site's .htaccess already set. A syntax error here
+# 500s this folder only — it cannot take down the parent site.
 
 # Enable Rewrite Engine
 RewriteEngine On
 
 # Safe HTTPS redirect (SKIPS local, .test, .local, IPs)
 RewriteCond %{HTTPS} off
+# Respect a TLS-terminating proxy (Cloudflare, load balancer). Without this the
+# redirect loops forever: Apache sees http while the client is already on https.
+RewriteCond %{HTTP:X-Forwarded-Proto} !https
 RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)$ [NC]
 RewriteCond %{HTTP_HOST} !^192\.168\.
 RewriteCond %{HTTP_HOST} !\.local$ [NC]
@@ -16,7 +23,14 @@ RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 # ----------------------------------------------
 # Clean URLs — strip .php extension
 # ----------------------------------------------
-# Redirect /file.php to /file (external 301 so browsers see clean URL)
+# Redirect /file.php to /file (external 301 so browsers see the clean URL).
+#
+# The POST exclusion is load-bearing. A 301 makes the browser re-issue the
+# request as GET and DROP the body (RFC 7231), so a form posting to
+# "partials/form.php" lost every field and form.php answered 405 Method Not
+# Allowed. Forms should post to the extensionless URL anyway, but this makes the
+# .php URL safe instead of silently eating submissions.
+RewriteCond %{REQUEST_METHOD} !=POST
 RewriteCond %{THE_REQUEST} \s/(.+)\.php[\s?] [NC]
 RewriteRule ^ /%1 [R=301,L]
 
@@ -41,10 +55,11 @@ RewriteRule ^(.+)$ $1.php [L]
   AddOutputFilterByType DEFLATE application/xml
   AddOutputFilterByType DEFLATE application/xhtml+xml
   AddOutputFilterByType DEFLATE application/rss+xml
-  AddOutputFilterByType DEFLATE font/woff
-  AddOutputFilterByType DEFLATE font/woff2
+  # SVG is text and compresses well — keep it.
   AddOutputFilterByType DEFLATE image/svg+xml
-  AddOutputFilterByType DEFLATE image/avif
+  # DELIBERATELY NOT LISTED: font/woff, font/woff2, image/avif.
+  # All three are already compressed. Deflating them burns CPU on every request
+  # for ~0% gain and can make the response marginally larger.
 </IfModule>
 
 # ----------------------------------------------
@@ -67,17 +82,23 @@ RewriteRule ^(.+)$ $1.php [L]
 </IfModule>
 
 # ----------------------------------------------
-# Add Cache-Control headers for Lighthouse compliance
+# Cache-Control headers
 # ----------------------------------------------
 <IfModule mod_headers.c>
-  # 1 year for heavy static assets
+  # 1 year for heavy static assets (immutable = don't even revalidate)
   <FilesMatch "\.(ico|jpg|jpeg|png|gif|webp|avif|svg|woff|woff2)$">
-    Header set Cache-Control "max-age=31536000, public"
+    Header set Cache-Control "max-age=31536000, public, immutable"
   </FilesMatch>
 
-  # 1 month for CSS/JS which might be updated more frequently
+  # 1 month for CSS/JS. Safe because every <link>/<script> carries ?v=<mtime>,
+  # so a rebuild busts the cache on the next page load.
   <FilesMatch "\.(css|js)$">
     Header set Cache-Control "max-age=2592000, public"
+  </FilesMatch>
+
+  # HTML is generated per request — never cache it.
+  <FilesMatch "\.(php|html)$">
+    Header set Cache-Control "no-cache, must-revalidate"
   </FilesMatch>
 </IfModule>
 
@@ -87,45 +108,74 @@ RewriteRule ^(.+)$ $1.php [L]
 <IfModule mod_headers.c>
   Header always set X-Content-Type-Options "nosniff"
   Header always set X-Frame-Options "SAMEORIGIN"
-  Header always set X-XSS-Protection "1; mode=block"
+
+  # Don't leak the full URL of this page to third parties (ad platforms,
+  # analytics, outbound links). Sends the origin only, cross-site.
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+  # Deny browser APIs a landing page never needs, so injected script can't ask.
+  Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=()"
+
+  # REMOVED: X-XSS-Protection "1; mode=block"
+  # The XSS Auditor was removed from Chrome 78 and Edge and never existed in
+  # Firefox. It also introduced its own issues — it could be abused to
+  # selectively disable legitimate inline scripts. MDN advises against sending
+  # it. Content-Security-Policy is the real control; add one per project once you
+  # know which third-party scripts load (reCAPTCHA, GTM, Meta Pixel).
 </IfModule>
 
 # ----------------------------------------------
 # Block access to sensitive files
 # ----------------------------------------------
-# Critical: .env contains secrets, .gitignore/.gitattributes/.htaccess can leak config
-<FilesMatch "^(\.env(\..+)?|\.gitignore|\.gitattributes|\.htaccess)$">
-  Order allow,deny
-  Deny from all
+# Apache 2.4 syntax first. The old "Order allow,deny / Deny from all" is 2.2
+# syntax requiring mod_access_compat; on a 2.4 server WITHOUT that module,
+# "Order" is an unrecognised directive and Apache returns 500 on EVERY request
+# in this folder — not a soft failure. Both forms are present so this works on
+# 2.2 and on 2.4 with or without the compat shim.
+<FilesMatch "^(\.env(\..+)?|\.gitignore|\.gitattributes|\.htaccess|\.editorconfig|\.nvmrc|CLAUDE\.md|PROJECT-NOTES.*\.md|package(-lock)?\.json|build\.js)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# Editor / OS swap files
+<FilesMatch "\.(bak|swp|swo|orig|tmp|log)$|~$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
 </FilesMatch>
 
 # Block any access to /.git/ and its contents (dot prefix matters)
 RewriteRule "(^|/)\.git" - [F,L]
 
-# Editor / OS swap files
-<FilesMatch "\.(bak|swp|swo|orig|tmp)$|~$">
-  Order allow,deny
-  Deny from all
-</FilesMatch>
-
-# Note: composer.json, package.json, README.md, build.js are NOT blocked here
-# anymore. Blocking package.json broke Laragon's framework-detection probe
-# (Laragon HTTP-fetches /package.json — getting a 403 made it skip the hosts
-# entry for this folder, breaking the .test URL). Those files leak tech-stack
-# info but no secrets. If you want them blocked on production only, add:
-#   <If "%{HTTP_HOST} !~ /(\.test|\.local|^localhost)/i">
-#     <FilesMatch "(composer|package|package-lock)\.json$">
-#       Require all denied
-#     </FilesMatch>
-#   </If>
-
-# Block access to internal-only directories (PHP includes, not web-accessible)
+# ----------------------------------------------
+# Block internal-only directories
+# ----------------------------------------------
 # /data    — shared content variables
 # /config  — config.php, env.php, functions.php
 # /lib     — bundled 3rd-party libraries (PHPMailer, etc.)
+# /.claude, /claude-config, /docs — AI tooling and specs; describe internals,
+#            never serve traffic. Excluded from the ZIP too, but belt and braces.
 <IfModule mod_rewrite.c>
-  RewriteRule ^data/   - [F,L]
-  RewriteRule ^config/ - [F,L]
-  RewriteRule ^lib/    - [F,L]
-</IfModule>
+  RewriteRule ^data/            - [F,L]
+  RewriteRule ^config/          - [F,L]
+  RewriteRule ^lib/             - [F,L]
+  RewriteRule ^\.claude/        - [F,L]
+  RewriteRule ^claude-config/   - [F,L]
+  RewriteRule ^docs/            - [F,L]
 
+  # /partials — these are includes, not pages. Fetching partials/header.php
+  # directly executes it WITHOUT config.php, so error_reporting(0) was never
+  # applied and the resulting fatal could disclose absolute paths depending on
+  # the host's php.ini. form.php is the one exception: it is a real POST endpoint.
+  RewriteCond %{REQUEST_URI} !/partials/form(\.php)?$
+  RewriteRule ^partials/ - [F,L]
+</IfModule>

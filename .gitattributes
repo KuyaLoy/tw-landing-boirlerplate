@@ -1,0 +1,55 @@
+# ----------------------------------------------
+# Line endings — MANDATORY for a Windows + Mac + Linux team
+# ----------------------------------------------
+# Without this file, git stores whatever bytes your editor wrote. A Windows
+# checkout produces CRLF working files against LF blobs in the repo, so `git
+# status` shows all 45 files as modified, every diff is a whole-file rewrite,
+# and a Linux CI runner or an FTP sync that hashes files re-uploads everything
+# on every push instead of just what changed.
+#
+# `text=auto eol=lf` = normalise to LF in the repository, and check out LF
+# everywhere. Modern editors on Windows (VS Code, PhpStorm, Sublime, Notepad++)
+# all handle LF correctly, and PHP/Apache/Node are indifferent.
+* text=auto eol=lf
+
+# ----------------------------------------------
+# Explicitly binary — never touch these bytes
+# ----------------------------------------------
+# Critical: without these, the eol=lf rule above would try to "normalise" line
+# endings INSIDE image and font files and corrupt them.
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.webp   binary
+*.avif   binary
+*.woff   binary
+*.woff2  binary
+*.ttf    binary
+*.otf    binary
+*.eot    binary
+*.pdf    binary
+*.zip    binary
+*.mp4    binary
+*.webm   binary
+
+# SVG is XML — treat it as text so diffs are readable.
+*.svg    text eol=lf
+
+# ----------------------------------------------
+# Windows-only helpers, if ever added
+# ----------------------------------------------
+*.bat    text eol=crlf
+*.cmd    text eol=crlf
+*.ps1    text eol=crlf
+
+# ----------------------------------------------
+# Keep generated/vendor noise out of diffs and language stats
+# ----------------------------------------------
+assets/css/min/*    linguist-generated=true
+assets/js/min/*     linguist-generated=true
+assets/css/vendor/* linguist-vendored=true
+assets/js/vendor/*  linguist-vendored=true
+lib/PHPMailer/*     linguist-vendored=true
+package-lock.json   -diff linguist-generated=true

@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run dev)",
+      "Bash(npm run watch)",
+      "Bash(npm run build)",
+      "Bash(npm run package)",
+      "Bash(npm install)",
+      "Bash(npx svgo*)",
+      "Bash(./node_modules/.bin/svgo*)",
+      "Bash(php -l *)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)"
+    ]
+  }
+}
