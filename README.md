@@ -2,7 +2,9 @@
 
 A ready-to-use landing page starter with Tailwind CSS 4, PHP, and a built-in contact form with email.
 
-**Requires:** Node.js >= 18, PHP 7.4+, Apache with mod_rewrite
+**Requires:** Node.js >= 20, PHP 8.1+ (8.3 or 8.4 recommended: 8.1 is out of security support), Apache or LiteSpeed with mod_rewrite
+
+**Version:** see [CHANGELOG.md](CHANGELOG.md). Sites already built from an older version are not affected; this changes new projects only.
 
 ---
 
@@ -53,6 +55,17 @@ npm run package          # Compile + create ZIP in build/
 
 The ZIP in `build/` is ready to upload. No Node.js needed on the server.
 
+### Tailwind is optional
+
+Tailwind 4 is on by default. A page written in plain custom CSS (`assets/css/source/custom.css`) builds as it is, with Tailwind on or off; nothing has to be converted to utilities.
+
+```bash
+npm run build                    # Tailwind on (default)
+npm run build -- --no-tailwind   # Tailwind off for this build (or TAILWIND=off)
+```
+
+To switch it off for good, set `USE_TAILWIND = false` at the top of `build.js`. With Tailwind off, `@apply` can't be used (the build warns), and the Tailwind classes in the welcome page and `partials/lead-form.php` have no styles: style the form through its `lead-form__*` classes instead.
+
 ### Cross-platform note (read this once)
 
 This boilerplate runs identically on Windows, Mac, and Linux — there's no OS-specific code in the project itself. The only OS-aware bit is the watcher in `build.js`, which auto-detects platform.
@@ -61,9 +74,41 @@ There is **one footgun** worth knowing: **always use lowercase asset filenames**
 
 ---
 
-## How to Deploy — cPanel direct upload
+## How to Deploy
 
-This boilerplate is designed for **direct cPanel upload, not GitHub deployment**. The full workflow:
+Two ways, same result. Both leave `.env` out (create it on the server once) and never ship Markdown, source CSS/JS, `node_modules` or the AI kit.
+
+### A. From GitHub (recommended): upload only what changed
+
+`.github/workflows/deploy.yml` builds the site on GitHub, checks the package, and uploads over **SFTP with a pinned host key** (FTPS with a verified certificate as the fallback). It is **off** until you turn it on, so the boilerplate repo itself never deploys.
+
+**Why it is fast:** the server keeps `.deploy-manifest`, a list of every deployed file and its SHA-256 hash (the dot-file rule in `.htaccess` keeps it private). Each run hashes the new build, compares, and uploads **only new or changed files**, then removes files that are gone from the build. A fresh checkout makes every file look new by date, which is why a timestamp mirror re-uploads everything (the 30 to 60 minute deploys); hashes don't have that problem. Files the server made itself (`.env`, generated AVIF/WebP, `storage/`) are never in the list, so they are never touched. The first run uploads everything once.
+
+One-time setup, per project:
+
+1. **cPanel → SSH Access**: add a key pair (or use the cPanel password), authorise the key. Note the SSH port (cPanel hosts often use one other than 22).
+2. **Pin the host key**: on your machine run `ssh-keyscan -p <port> <host>` and compare the fingerprint with the one cPanel or the host shows. The matching line is the `DEPLOY_HOST_KEY` secret.
+3. **GitHub → Settings → Environments → New environment `production`** (add a required reviewer if deploys need an OK), then **Secrets and variables → Actions**:
+
+   | Kind | Name | Value |
+   |---|---|---|
+   | Variable | `DEPLOY_ENABLED` | `true` |
+   | Variable | `DEPLOY_PATH` | `public_html` or `public_html/landing` (no trailing `/`) |
+   | Variable | `DEPLOY_PROTOCOL` | `sftp` (default) or `ftps` |
+   | Variable | `DEPLOY_PORT` | the SSH port (sftp) or `21` (ftps) |
+   | Secret | `DEPLOY_HOST` | the server hostname |
+   | Secret | `DEPLOY_USER` | the cPanel user |
+   | Secret | `DEPLOY_SSH_KEY` | the private key (sftp), or `DEPLOY_PASSWORD` instead |
+   | Secret | `DEPLOY_HOST_KEY` | the `ssh-keyscan` line from step 2 (sftp, required) |
+
+4. **Create `.env` on the server** once (step 4 of the ZIP route below).
+5. Push to `main`. A push that only changes Markdown, `docs/` or `.claude/` does not deploy. **Actions → Deploy to cPanel → Run workflow** deploys by hand; tick **full** to re-upload everything.
+
+Each run's summary lists the files it uploaded and removed. The package gate fails the run if a `.env`, Markdown file, archive, source map, `source/`, `storage/`, `.git` or `node_modules` would ship, or if a file name has characters other than letters, digits and `. _ - / @ +`; `php -l` runs on every PHP file before anything is uploaded. Plain FTP is refused (it sends the password in clear).
+
+### B. ZIP upload in cPanel File Manager
+
+The full workflow:
 
 1. **Build the production package locally**
    ```bash
@@ -86,13 +131,13 @@ This boilerplate is designed for **direct cPanel upload, not GitHub deployment**
    ALLOWED_HOSTS=yourdomain.com, *.yourdomain.com
    ```
 
-5. **Visit the site.** If anything's missing, view-source and look for `[CONFIG WARNINGS]` HTML comments near `</head>` — they'll tell you exactly what to fix (missing `.env` value, missing `ogimage.png`, etc.). Production hides this from rendered HTML, so users never see it.
+5. **Visit the site.** The `[CONFIG WARNINGS]` list (missing `.env` value, missing `ogimage.png`, ...) shows on local hosts only, as a red banner and an HTML comment near `</head>`. On a live host it is hidden, because it would tell an attacker which protections are off; to see it there, set `DEBUG_TOKEN` in `.env` and open `https://site.com/?debug=<token>`.
 
 6. **Smoke-test the form**: submit once, verify email arrives in admin inbox, verify thank-you page loads.
 
 ### What about updates / re-deploys?
 
-For small text or markup changes, you can edit `partials/main.php` directly via cPanel File Manager — no rebuild needed. For CSS or JS changes, rebuild locally (`npm run build`) and upload only the changed `assets/css/min/*.min.css` or `assets/js/min/*.min.js` files. The cache-busting `?v=<mtime>` query string in the `<link>` tags forces browsers to fetch the fresh version on next page load.
+With the GitHub workflow, push and it uploads only the changed files. With the ZIP route: for small text or markup changes, you can edit `partials/main.php` directly via cPanel File Manager — no rebuild needed. For CSS or JS changes, rebuild locally (`npm run build`) and upload only the changed `assets/css/min/*.min.css` or `assets/js/min/*.min.js` files. The cache-busting `?v=<mtime>` query string in the `<link>` tags forces browsers to fetch the fresh version on next page load.
 
 Layout works identically in any location — `$basePath` figures out subfolder depth from the filesystem, no config change needed:
 
@@ -110,25 +155,24 @@ Layout works identically in any location — `$basePath` figures out subfolder d
 
 ## Building from Figma with Claude Code
 
-This boilerplate ships with a `.claude-template/` folder containing pre-tuned agents and skills for AI-assisted development. The intended workflow is:
+This boilerplate ships with a `.claude/` folder containing pre-tuned agents and skills for AI-assisted development. Claude Code loads it automatically. The intended workflow is:
 
-1. **Rename `.claude-template/` to `.claude/`** in your project (one-time setup, merging any existing `settings.local.json`). Claude Code auto-loads agents and skills from `.claude/`.
-2. **Open Figma**, select the section you want to build, copy the frame URL.
-3. **In Claude Code**, paste the URL with a prompt like:
+1. **Open Figma**, select the section you want to build, copy the frame URL.
+2. **In Claude Code**, paste the URL with a prompt like:
    > Implement this Figma frame as the hero section in `partials/main.php`: <frame-url>
-4. The `frontend-builder` agent reads the design via the Figma MCP, then writes Tailwind utility markup that respects the boilerplate's brand tokens (`bg-primary`, `font-brand`, etc.), uses the helpers (`imgx`, `svgx`), and lives in the right partial.
-5. **Build sections one at a time** — hero → features → testimonials → CTA → footer. Each run keeps context focused on a single section, which produces tighter markup than asking for a whole page in one shot.
+3. The `frontend-builder` agent reads the design via the Figma MCP, then writes Tailwind utility markup that respects the boilerplate's brand tokens (`bg-primary`, `font-brand`, etc.), uses the helpers (`imgx`, `svgx`), and lives in the right partial.
+4. **Build sections one at a time** — hero → features → testimonials → CTA → footer. Each run keeps context focused on a single section, which produces tighter markup than asking for a whole page in one shot.
 
 **Pixel-perfect — what's realistic.** Aim for ~95%. Figma designs are often messy (arbitrary `73px` paddings that don't match Tailwind's scale, font metrics that render slightly different than the actual webfont). Accept the closest scale value (`p-18 = 72px`) for Figma's `73px` and move on. The `frontend-builder` agent flags these decisions in comments — review them and tweak as needed.
 
 **Replacing the welcome page.** `partials/main.php` ships with a Tailwind-only welcome page between `START WELCOME PAGE` / `END WELCOME PAGE` markers. Delete everything between the markers — there's no companion CSS to clean up — and start your design.
 
-**When the form needs re-wiring.** If your design changes the contact form fields, `partials/form.php` (the POST handler + email template) needs to match. Ask Claude Code:
-> The form in `partials/main.php` now has fields `<list new fields>`. Update `partials/form.php` to handle them and update the email template to render them.
+**When the form needs re-wiring.** If your design changes the contact form fields, `partials/lead-form.php` (the markup) and `partials/form.php` (the POST handler + email template) need to match. Ask Claude Code:
+> The form in `partials/lead-form.php` now has fields `<list new fields>`. Update `partials/form.php` to handle them and update the email template to render them.
 
 The handler enforces security (header-injection-safe values via `header_safe()`, reCAPTCHA verification, honeypot) — the agent will preserve those.
 
-For the full list of agents and slash commands, see [`.claude-template/README.md`](.claude-template/README.md).
+For the full list of agents and slash commands, see [`.claude/README.md`](.claude/README.md).
 
 ---
 
@@ -139,12 +183,14 @@ For the full list of agents and slash commands, see [`.claude-template/README.md
 Fill in your project details (these live in `config.php` because they're public — they appear in the rendered HTML):
 
 ```
-$site           = "My Landing Page";        ← site name
+$site           = "My Landing Page";        ← the brand (OG site_name, email From-name, JSON-LD)
 $description    = "Short page description";  ← SEO description
 $phone_number   = "1300 000 000";            ← display number
 ```
 
-> If you forget to fill these in, the boilerplate will warn you. In dev mode (`localhost`, `*.test`, `*.local`, `192.168.*`) you'll see a red banner at the top of the page listing every empty critical config value (`$site`, `$description`, `FORM_ADMIN_EMAIL`, reCAPTCHA keys). The banner only renders during local development. In production, no banner is shown — but an HTML comment near `</head>` lists the same warnings, so a quick view-source on a deployed site tells you what's missing. The check lives in `get_config_warnings()` in `config/functions.php` — extend it when you add new required config values.
+Each page sets its own title after requiring `config.php`: `$page_title = 'Free quote';` makes `<title>Free quote | My Landing Page</title>` (the brand alone when empty). Every title, description and OG value is escaped, so quotes and `&` are safe.
+
+> If you forget to fill these in, the boilerplate will warn you. In dev mode (`localhost`, `*.test`, `*.local`, `192.168.*`) you'll see a red banner at the top of the page listing every empty critical config value (`$site`, `$description`, `FORM_ADMIN_EMAIL`, reCAPTCHA keys), and an HTML comment near `</head>` lists the same. On a live host both are hidden (they would tell an attacker which protections are off) unless you open the page with a valid `?debug=<DEBUG_TOKEN>`. The check lives in `get_config_warnings()` in `config/functions.php` — extend it when you add new required config values.
 
 Everything **secret or deployment-specific** lives in a `.env` file at the project root — never in `config.php`. Get reCAPTCHA keys from [Google reCAPTCHA](https://www.google.com/recaptcha/admin) — use **v3** keys.
 
@@ -160,14 +206,14 @@ FORM_ADMIN_EMAIL=you@company.com    # form submissions go here (required)
 FORM_CC_EMAIL=                       # optional, comma-separated
 FORM_BCC_EMAIL=                      # optional, comma-separated
 
-ALLOWED_HOSTS=angel.com, *.angel.com  # production hosts that may serve this site
+ALLOWED_HOSTS=example.com, *.example.com  # production hosts that may serve this site
 ```
 
 `.env` is gitignored and blocked from the web by `.htaccess`. `config.php` reads the values automatically via `env()` (see `config/env.php`).
 
-**About `ALLOWED_HOSTS`** — defends against Host header injection. Whatever real domain(s) your landing page lives on, list them here. Wildcards (`*.angel.com`) cover all subdomains in one entry, so root + www + landing-subdomain + staging all work without listing each one. The page works identically on root, subfolder, sub-sub-folder, and subdomain — `$basePath` figures that out from the filesystem and is independent of the Host header.
+**About `ALLOWED_HOSTS`** — defends against Host header injection. Whatever real domain(s) your landing page lives on, list them here. Wildcards (`*.example.com`) cover all subdomains in one entry, so root + www + landing-subdomain + staging all work without listing each one. The page works identically on root, subfolder, sub-sub-folder, and subdomain — `$basePath` figures that out from the filesystem and is independent of the Host header.
 
-**Email From: address** — derived automatically from your validated host. `landing.angel.com` and `www.angel.com` and `angel.com` all send mail as `no-reply@angel.com`, which keeps SPF/DKIM aligned and stays out of spam folders. Two-part TLDs like `.com.au` and `.co.uk` are handled (`site.com.au` → `no-reply@site.com.au`).
+**Email From: address** — derived automatically from your validated host. `landing.example.com` and `www.example.com` and `example.com` all send mail as `no-reply@example.com`, which keeps SPF/DKIM aligned and stays out of spam folders. Two-part TLDs like `.com.au` and `.co.uk` are handled (`site.com.au` → `no-reply@site.com.au`).
 
 Local dev (`localhost`, `*.test`, `*.local`, `192.168.*`) is always trusted — leave `ALLOWED_HOSTS` blank during development and it just works.
 
@@ -187,7 +233,7 @@ Recommended SMTP providers when `mail()` isn't enough — all four give you SPF 
 - **Brevo** (formerly Sendinblue) — free 300/day: <https://brevo.com>
 - **Amazon SES** — pay-as-you-go, ~$0.10 per 1,000 emails: <https://aws.amazon.com/ses>
 
-The "via syn01dd.syd6.hostyourservices.net" warning that Gmail sometimes shows on `mail()` emails goes away the moment you switch to one of the above + verify your domain.
+The "via server123.your-host.net" warning that Gmail sometimes shows on `mail()` emails goes away the moment you switch to one of the above + verify your domain.
 
 ### 2. Page Content — `partials/main.php`
 
@@ -229,13 +275,15 @@ The boilerplate ships with **Manrope** as the default font — 5 weights (400, 5
 
 That's it — body text, Tailwind's `font-brand` utility, and any `var(--brand-font)` reference all sync through the one CSS variable.
 
+**`font-display: swap` on every face.** The local `@font-face` blocks already have it. For a hosted kit, set it in the kit itself: Adobe Fonts → Web Projects → Font display: **swap**; Google Fonts → `&display=swap` in the CSS URL. Without it, text stays invisible until the font arrives.
+
 **Don't ship `.woff` files.** Modern browsers (anything since ~2018) all use `.woff2` first; the `.woff` legacy is for IE9–11 only and is dead weight.
 
 **For above-the-fold weights, add a `<link rel="preload">` in `partials/header.php`** so the font is fetched in parallel with CSS rather than after CSS parses. Only preload weights that actually appear on first paint — preloading everything is worse than preloading nothing.
 
 ### 6. Global Content — `data/global-content.php`
 
-Add shared content variables here (e.g., repeating text, phone numbers) to reuse across pages.
+Add shared content variables here (e.g., repeating text, phone numbers) to reuse across pages. It also holds the structured data: `$business` (or `$business_locations` for several sites) and `$faqs`. See **SEO** below.
 
 ### 7. Vendor Scripts — `$useSwiper` / `$useAos`
 
@@ -265,19 +313,29 @@ Each flag controls the `.css` preload in `header.php` and the `.js` script tag i
 ```
 project/
 ├── index.php                ← Homepage (don't rename)
-├── thankyou.php             ← Thank you page after form submit
+├── thankyou.php             ← Thank you page after form submit (noindex, generate_lead)
+├── robots.php / sitemap.php ← Served as /robots.txt and /sitemap.xml
 ├── ogimage.png              ← Social-share image (1200x630)
+├── .github/workflows/       ← deploy.yml: GitHub → cPanel, changed files only
 │
 ├── partials/                ← PHP page sections
 │   ├── header.php           ← <head> tag, meta, inline critical CSS
 │   ├── main.php             ← Your page content goes here
 │   ├── footer.php           ← Scripts, JS loading
-│   └── form.php             ← Contact form handler + email template
+│   ├── lead-form.php        ← The lead form (fields, honeypot, token, inline errors)
+│   ├── jsonld.php           ← LocalBusiness + FAQPage JSON-LD
+│   └── form.php             ← Form POST endpoint + email template
 │
 ├── config/                  ← Your config (read by partials)
 │   ├── config.php           ← Site settings, dynamic $basePath
 │   ├── env.php              ← .env loader (env() helper)
-│   └── functions.php        ← Image helpers, config warnings
+│   ├── functions.php        ← Loads the helpers, e(), config warnings
+│   ├── image.php / svg.php  ← imgx(), svgx(), svg_inline(), icon()
+│   ├── security.php         ← Security headers + CSP (sent from PHP)
+│   ├── tracking.php         ← GTM / GA4 / Meta Pixel from .env
+│   ├── attribution.php      ← The 11 lead-attribution rows for the email
+│   ├── forms.php            ← Inline form errors (JSON or redirect back)
+│   └── rate-limit.php       ← Per-IP form rate limit (files in storage/)
 │
 ├── lib/                     ← Bundled 3rd-party libraries
 │   └── PHPMailer/           ← SMTP library (used when SMTP_HOST is set)
@@ -447,33 +505,79 @@ Wrap content in a container to center it with max-width:
 
 ## Contact Form Setup
 
-The form handler is in `partials/form.php`. It includes:
-- reCAPTCHA v3 spam protection (verified via POST for security)
-- Honeypot field for bots
-- Input sanitization and validation
-- HTML email template with your logo
-- Auto-redirect to `thankyou.php` after success (for conversion tracking scripts)
+The form is `partials/lead-form.php` (include it where the form goes); `partials/form.php` is its POST endpoint and email template. Out of the box:
 
-To wire up your form, point it to `partials/form.php`:
+- **Checks in this order:** per-IP attempt limit, honeypot, every field at once, reCAPTCHA v3 (score 0.5), per-IP send limit, then the email. Fields are checked before reCAPTCHA, so a typo doesn't burn the single-use token.
+- **Inline errors, with or without JavaScript.** With JS (`script.js`) the form posts with `fetch` and each error appears under its field, focus on the first one. Without JS the handler sends the visitor back to the form (303) with the same errors and their typed values (kept for one request in a session that only starts on this error path). No `alert()`, no `history.back()`.
+- **Rate limit:** `FORM_RATE_LIMIT` sends and `FORM_RATE_ATTEMPTS` posts per IP per `FORM_RATE_WINDOW` seconds (defaults 5 / 30 / 600), kept as small files in `storage/ratelimit/` (IP stored only as a salted hash). A bot that fills the honeypot gets the normal success answer and no email.
+- **Lead attribution (company standard, 11 fields):** `assets/js/source/attribution.js` remembers the first visit and the latest campaign visit (UTM tags, gclid / gbraid / wbraid / fbclid / msclkid / gad_campaignid, landing page, referrer) in the visitor's browser and fills hidden fields on every `data-lead-form` form. The server checks them (`config/attribution.php`) and adds a **Lead Attribution** table to the email: Lead Source, Google Ads Campaign ID, Google Click ID, Landing Page, Referrer, Lead Source Date, Form Submitted From, First Touch Source, First Visit Date, First Touch Landing Page, First Touch Referrer, then the UTM / click-id rows that are present. An empty value shows "none". Nothing leaves the browser until the form is sent. Consent: `ATTRIBUTION_CONSENT` (`auto` reads Google Consent Mode; `banner` waits for `window.lpConsent(true|false)`; `none`).
+- **Email:** `mail()` by default, PHPMailer SMTP when `SMTP_HOST` is set (see above). Multipart text + HTML, header-injection safe.
+- **Success:** redirect to `thankyou`, which pushes one `generate_lead` event (see **Tracking**).
 
-```html
-<form method="POST" action="<?= $basePath ?>partials/form">
-    <!-- your fields -->
-    <input type="hidden" name="token" class="recaptchaResponse">
-    <input type="hidden" name="honeypot">
-</form>
+**Load-bearing names, never rename:** `name="token"` + `class="recaptchaResponse"`, `name="honeypot"`, the `data-lead-form` attribute, and the field names `full_name`, `email`, `contact_number`, `notes` (change them in `form.php` too). Only one form per page carries `id="lead-form"` (the no-JS error redirect scrolls to it).
+
+**Test locally without sending mail:** in `.env` on a local host set `MAIL_DRY_RUN=1` and leave `RECAPTCHA_SECRET_KEY` empty. The form then skips the captcha and writes each email to `storage/mail/*.eml`. Open the page with `?utm_source=test&gclid=TEST`, send the form, and check the Lead Attribution rows in the `.eml`. Both switches are ignored on a live host (there, an empty secret refuses every submission).
+
+---
+
+## Tracking
+
+Set the IDs in `.env`; nothing loads while they are empty, and each ID is checked against its format before it reaches the page.
+
+| `.env` | Loads |
+|---|---|
+| `GTM_ID=GTM-XXXXXXX` | Google Tag Manager (head + noscript). Preferred: put GA4, Google Ads and Meta tags in the container. |
+| `GA4_ID=G-XXXXXXXXXX` | gtag.js directly, only when there is no `GTM_ID`. |
+| `META_PIXEL_ID=...` | Meta Pixel base code + PageView, when the pixel is not in GTM. |
+
+Don't set `GA4_ID` or `META_PIXEL_ID` for tags that already live in the GTM container: every page view would count twice.
+
+**The conversion:** after the server accepts a form, the thank-you page pushes **one** event to the dataLayer:
+
+```js
+{ event: 'generate_lead', form_name: 'Lead form', lead_source: 'google', lead_medium: 'cpc' }
 ```
+
+In GTM, fire the GA4 `generate_lead` event, the Google Ads conversion and the Meta `Lead` event on a Custom Event trigger `generate_lead`. Without GTM, the page calls `gtag('event', 'generate_lead')` and `fbq('track', 'Lead')` itself. A refresh or a direct visit to the thank-you page pushes nothing.
+
+---
+
+## SEO
+
+- **Titles:** `$page_title` per page + `$site` (the brand). OG and Twitter tags follow, all escaped. `og:url` is the page's canonical.
+- **Structured data:** fill `$business` in `data/global-content.php` (pick a specific type such as `Dentist` or `Plumber` when one fits; `$business_locations` for several sites) and `$faqs` (question => answer). `partials/jsonld.php` prints LocalBusiness and FAQPage JSON-LD; nothing prints while they are empty. FAQ answers must also be visible on the page, word for word. Check with Google's Rich Results Test.
+- **robots.txt / sitemap.xml:** generated (`robots.php`, `sitemap.php`) so the URLs are absolute on any host. List extra pages in `$sitemap_pages` in `config.php`; the thank-you page is never listed. `ROBOTS_DISALLOW=1` in `.env` blocks all crawlers (staging). In a subfolder of a client's site, robots.txt only counts at the domain root: add the `Sitemap:` line to the client's own robots.txt.
+- **Thank-you page:** `noindex`, its own canonical, no JSON-LD.
+
+---
+
+## Security
+
+- **Private files:** a rewrite rule denies every dot-file and dot-folder first (`.env`, `.git`, `.deploy-manifest`), with `/.well-known/` left open for SSL validation. It works on Apache and LiteSpeed, where a `<FilesMatch>` block alone has failed before. Markdown, archives, dumps, logs, `config/`, `data/`, `lib/`, `storage/`, `partials/` (except the form endpoint), `.claude/` and `docs/` are blocked too.
+- **Include guard:** every PHP include returns 403 when requested directly (`LP_APP`), so the files stay closed on hosts that ignore `.htaccess` (nginx).
+- **Headers, sent from PHP too:** `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS (`max-age=31536000`, HTTPS only, no `includeSubDomains`/`preload` because the page may sit in a subfolder of a client's domain), `X-Powered-By` removed.
+- **Content-Security-Policy:** built from what the page loads (GTM / GA4 / Meta / reCAPTCHA). It starts as `Content-Security-Policy-Report-Only`: open every page, read the browser console, add missing hosts to `$csp_extra` in `config.php`, then set `CSP_MODE=enforce` in `.env`.
+- **PHP version:** 8.1 minimum. On cPanel pick 8.3 or 8.4 in **MultiPHP Manager**.
+- Kept from before: host allowlist (`ALLOWED_HOSTS`), header-injection-safe email, token-gated debug, escaped output.
+
+---
+
+## Icons
+
+Repeated icons come from one cached sprite instead of inline `<svg>` markup on every page: `<?php icon('arrow-right', 'h-4 w-4'); ?>`. Add a `<symbol id="name" viewBox="...">` to `assets/images/icons.svg`; the symbols stroke with `currentColor`, so text colour classes apply. Pass a third argument (`icon('lock', 'h-6 w-6', 'Secure')`) when the icon carries meaning. For a one-off SVG that CSS must reach into, `svg_inline()` is still the tool.
 
 ---
 
 ## Debugging on Live
 
-Add `?debug=1` to any URL to see PHP errors:
+Errors show on local hosts automatically. On a live host `?debug=1` does nothing; set a long random `DEBUG_TOKEN` in `.env` and open:
 
 ```
-https://yoursite.com/?debug=1
-https://yoursite.com/landing-page/?debug=1
+https://yoursite.com/?debug=<your DEBUG_TOKEN>
+https://yoursite.com/landing-page/?debug=<your DEBUG_TOKEN>
 ```
+
+Clear `DEBUG_TOKEN` again when you are done.
 
 ---
 
@@ -510,5 +614,9 @@ LOCAL_URL=http://mysite.test npm run dev
 | Fix something on live | Edit `assets/css/live-edit.css` and upload |
 | Change email template | Edit `partials/form.php` |
 | Change thank you page | Edit `thankyou.php` |
-| Upload to server | `npm run package`, upload ZIP contents |
-| See errors on live | Add `?debug=1` to URL |
+| Upload to server | Push to `main` (GitHub workflow), or `npm run package` and upload the ZIP |
+| See errors on live | `?debug=<DEBUG_TOKEN>` (set the token in `.env`) |
+| Add tracking | `GTM_ID` (or `GA4_ID` / `META_PIXEL_ID`) in `.env` |
+| Add schema | `$business` and `$faqs` in `data/global-content.php` |
+| Build without Tailwind | `npm run build -- --no-tailwind` |
+| Test the form locally | `MAIL_DRY_RUN=1` in `.env`, check `storage/mail/` |

@@ -24,10 +24,31 @@ yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
 
-# Environment variables
+# Environment variables: every .env file except the example
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+config/env.local.php
+
+# Runtime data (rate-limit buckets, local dry-run mail). Created on the server.
+storage/
+
+# Deploy list kept on the server by .github/workflows/deploy.yml
+.deploy-manifest
+
+# Archives and dumps: never commit a site backup or a database
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+*.sql
+*.sql.gz
+*.sqlite
+
+# Throwaway probe scripts (_test.php, _info.php ...) at the root
+/_*.php
 
 # IDE
 .vscode/

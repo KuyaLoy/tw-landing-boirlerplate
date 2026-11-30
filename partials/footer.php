@@ -1,3 +1,4 @@
+<?php if (!defined('LP_APP')) { http_response_code(403); exit; } // include only ?>
   <!-- ===== reCAPTCHA v3 loader & refresher =====
        Skipped on thankyou.php (the form is already submitted, no token needed).
        Set $isThankYou = true before including this partial to skip.
@@ -14,10 +15,16 @@
           let recaptchaLoaded = false;
           let recaptchaInterval = null;
 
-          function requestRecaptchaToken() {
-              if (typeof grecaptcha === 'undefined' || !recaptchaLoaded) return;
+          var siteKey = <?= json_encode((string) $recaptcha_client_secret, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 
-              grecaptcha.execute('<?= $recaptcha_client_secret ?>', {
+          // Returns a promise for a fresh token (also used by script.js right
+          // before each submit: a token is single-use and lives 2 minutes).
+          function requestRecaptchaToken() {
+              if (typeof grecaptcha === 'undefined' || !recaptchaLoaded) {
+                  loadRecaptcha();
+                  return Promise.resolve('');
+              }
+              return grecaptcha.execute(siteKey, {
                       action: 'submit'
                   })
                   .then(function(token) {
@@ -25,17 +32,20 @@
                           .forEach(function(el) {
                               el.value = token;
                           });
+                      return token;
                   })
                   .catch(function(error) {
                       console.warn('reCAPTCHA token request failed:', error);
+                      return '';
                   });
           }
+          window.lpRecaptchaToken = requestRecaptchaToken;
 
           function loadRecaptcha() {
               if (recaptchaLoaded) return;
 
               var s = document.createElement('script');
-              s.src = "https://www.google.com/recaptcha/api.js?render=<?= $recaptcha_client_secret ?>";
+              s.src = "https://www.google.com/recaptcha/api.js?render=" + encodeURIComponent(siteKey);
               s.async = true;
               s.defer = true;
               s.onload = function() {
@@ -105,6 +115,15 @@
     <script src="<?= $basePath ?>assets/js/vendor/aos.js?v=<?= $jscssversion; ?>" defer></script>
   <?php endif; ?>
   <script src="<?= $basePath ?>assets/js/min/script.min.js?v=<?= $jscssversion; ?>" defer></script>
+
+  <!-- Form attribution (where each lead came from) + the thank-you generate_lead
+       event. First party: nothing leaves the browser until a form is sent. -->
+  <script>window.lpAttributionConfig = <?= json_encode([
+      'days'     => (string) $attribution_days,
+      'consent'  => $attribution_consent,
+      'thankYou' => $site_url . 'thankyou',
+  ], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) ?>;</script>
+  <script src="<?= $basePath ?>assets/js/min/attribution.min.js?v=<?= $jscssversion; ?>" defer></script>
 
   <!-- Live-edit JS loads LAST to override all compiled scripts (for quick edits without rebuild) -->
   <?php $editJsFile = $projectDir . '/assets/js/live-edit.js'; ?>

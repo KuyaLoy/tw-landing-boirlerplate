@@ -10,6 +10,13 @@
  *   $key = env('RECAPTCHA_SECRET_KEY', '');
  */
 
+// Include only: a direct request gets 403 (config.php defines LP_APP).
+if (!defined('LP_APP')) {
+    http_response_code(403);
+    exit;
+}
+
+
 if (!function_exists('loadEnv')) {
     /**
      * Parse the .env file at the project root and return [KEY => value].

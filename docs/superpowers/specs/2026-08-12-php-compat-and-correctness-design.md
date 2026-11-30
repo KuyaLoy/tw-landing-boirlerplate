@@ -358,8 +358,8 @@ and nobody rebuilds — today nothing anywhere reports this.
 ### `partials/email-template.php` (new)
 - `render_email_html(array $fields, array $meta): string` — presentation only.
 - Ships the **house style** as its default, not the current `#CAB644` mustard
-  header. Reference implementations from four live projects (Nexus Psychology,
-  Sameday Gutter Cleaning, Flowsafe Plumbing, Mr Grout) are the same layout every
+  header. Reference implementations from four live projects (names removed: this
+  repo is public) are the same layout every
   time: dark header bar, centred logo, "Dear Team," greeting, bordered detail
   table, follow-up line, sign-off, footer bar. Only four things vary between
   them — header background, footer background, logo, and copy strings.

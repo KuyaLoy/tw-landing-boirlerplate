@@ -1,12 +1,13 @@
 {
   "name": "boilerplate-final-tw",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Boilerplate with Tailwind CSS 4 and PostCSS",
   "scripts": {
     "dev": "node build.js --watch --dev",
     "watch": "node build.js --watch --dev --no-sync",
     "build": "node build.js --prod",
-    "package": "node build.js --prod --package"
+    "package": "node build.js --prod --package",
+    "stage": "node build.js --prod --stage build/deploy"
   },
   "keywords": [
     "tailwindcss",
@@ -17,7 +18,7 @@
   "author": "",
   "license": "ISC",
   "engines": {
-    "node": ">=18.0.0",
+    "node": ">=20.0.0",
     "npm": ">=6.0.0"
   },
   "devDependencies": {

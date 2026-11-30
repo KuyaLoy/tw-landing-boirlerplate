@@ -19,6 +19,13 @@
  *    _dev_comment($msg)             — silent in prod, HTML comment in dev
  */
 
+// Include only: a direct request gets 403 (config.php defines LP_APP).
+if (!defined('LP_APP')) {
+    http_response_code(403);
+    exit;
+}
+
+
 
 // ============================================================
 //  Internal helpers

@@ -1,3 +1,12 @@
+<?php
+if (!defined('LP_APP')) { http_response_code(403); exit; } // include only
+
+// Read the form errors kept by a no-JS submit (config/forms.php) BEFORE any
+// output: the session can only start while headers can still be sent.
+if (function_exists('form_flash_take')) {
+    form_flash_take();
+}
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -17,28 +26,42 @@
   <meta name="robots" content="<?= htmlspecialchars($robots, ENT_QUOTES, 'UTF-8') ?>">
   <link rel="canonical" href="<?= htmlspecialchars($canonical, ENT_QUOTES, 'UTF-8') ?>">
 
+  <?php
+  // $site = the brand, $page_title = this page (set after requiring config.php).
+  // Every value is escaped: a quote or "<" in a title can no longer break the tag.
+  $metaTitle = implode(' | ', array_filter([trim((string) $page_title), trim((string) $site)], 'strlen'));
+  $ogImage   = $site_url . 'ogimage.png';
+  ?>
   <!-- Open Graph Meta Tags (for social sharing) -->
-  <meta property="og:title" content="<?= $site ?>" />
-  <meta property="og:description" content="<?= $description ?>" />
-  <meta property="og:image" content="<?= $site_url ?>ogimage.png" />
-  <meta property="og:url" content="<?= $site_url ?>" />
+  <meta property="og:title" content="<?= e($metaTitle) ?>" />
+  <meta property="og:description" content="<?= e($description) ?>" />
+  <meta property="og:image" content="<?= e($ogImage) ?>" />
+  <meta property="og:url" content="<?= e($canonical) ?>" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="<?= $site ?>" />
+  <meta property="og:site_name" content="<?= e($site) ?>" />
 
   <!-- HTML Meta Tags -->
-  <title><?= $site; ?></title>
-  <meta name="description" content="<?= $description; ?>">
-  <meta name="author" content="<?= $site ?>">
+  <title><?= e($metaTitle) ?></title>
+  <meta name="description" content="<?= e($description) ?>">
+  <meta name="author" content="<?= e($site) ?>">
 
   <!-- Twitter Meta Tags -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta property="twitter:domain" content="<?= $domain ?>">
-  <meta property="twitter:url" content="<?= $site_url ?>">
-  <meta name="twitter:title" content="<?= $site ?>">
-  <meta name="twitter:description" content="<?= $description ?>">
-  <meta name="twitter:image" content="<?= $site_url ?>ogimage.png">
+  <meta property="twitter:domain" content="<?= e($domain) ?>">
+  <meta property="twitter:url" content="<?= e($canonical) ?>">
+  <meta name="twitter:title" content="<?= e($metaTitle) ?>">
+  <meta name="twitter:description" content="<?= e($description) ?>">
+  <meta name="twitter:image" content="<?= e($ogImage) ?>">
+
+  <?php
+  // Structured data (LocalBusiness, FAQPage) from data/global-content.php.
+  include __DIR__ . '/jsonld.php';
+
+  // GTM / GA4 / Meta Pixel from .env; prints nothing while the IDs are empty.
+  tracking_head();
+  ?>
 
   <!-- Favicon and Touch Icons -->
   <link rel="icon" href="<?= $basePath ?>assets/images/favicon.svg" type="image/svg+xml">
@@ -126,6 +149,7 @@
 </head>
 
 <body>
+<?php tracking_body(); ?>
 
 <?php
 // Dev-only warning banner. Shows ONLY when $isDevelopment is true (localhost,

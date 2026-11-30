@@ -1,0 +1,215 @@
+# Deploy to cPanel: GitHub -> build on the runner -> upload ONLY the files that changed.
+#
+# Why it is fast: the server keeps a list of every deployed file and its SHA-256 hash
+# (.deploy-manifest in the site folder; the dot-file rule in .htaccess keeps it private).
+# Each run builds the site, hashes the result, compares it with that list and uploads only
+# new or changed files, then removes files that were deployed before and are gone now.
+# No timestamp or size guessing (a fresh checkout makes every file look new), so a one-file
+# change uploads one file. Files the server made itself (.env, AVIF/WebP from imgx(),
+# storage/) are never in the list, so they are never touched.
+#
+# Off until you turn it on. Settings > Secrets and variables > Actions:
+#   Variables:  DEPLOY_ENABLED = true
+#               DEPLOY_PATH    = public_html/landing      (folder on the server, no trailing /)
+#               DEPLOY_PROTOCOL = sftp (default) | ftps
+#               DEPLOY_PORT    = 22 for sftp (cPanel hosts often use another port), 21 for ftps
+#   Secrets:    DEPLOY_HOST, DEPLOY_USER
+#               DEPLOY_SSH_KEY (private key, sftp; preferred) or DEPLOY_PASSWORD
+#               DEPLOY_HOST_KEY (sftp, required): the server's known_hosts line, from
+#                 ssh-keyscan -p <port> <host>   checked against the fingerprint in cPanel
+#                 (SSH Access) or from the host. Pinning it stops a man-in-the-middle.
+# Put the secrets on the "production" environment to require a reviewer before deploys.
+# README.md "Deploy from GitHub" has the step-by-step.
+#
+# Run it by hand: Actions > Deploy to cPanel > Run workflow ("full" re-uploads everything).
+
+name: Deploy to cPanel
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".claude/**"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Upload every file (ignore the server's list)"
+        type: boolean
+        default: false
+
+# One deploy at a time per branch; a newer push waits instead of cancelling a half upload.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      DEPLOY_PROTOCOL: ${{ vars.DEPLOY_PROTOCOL || 'sftp' }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+      LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+      FULL: ${{ inputs.full && 'true' || 'false' }}
+      STAGE: build/deploy
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Build and stage
+        run: |
+          npm ci --no-audit --no-fund
+          npm run stage
+
+      - name: Package gate (nothing private ships)
+        run: |
+          set -euo pipefail
+          cd "$STAGE"
+          bad=$(find . -type f \( -name '.env' -o -name '.env.*' ! -name '.env.example' \
+                -o -name '*.md' -o -name '*.zip' -o -name '*.sql' -o -name '*.map' \) -print)
+          bad+=$(find . -type d \( -name '.git' -o -name 'node_modules' -o -name '.claude' \
+                -o -name 'source' -o -name 'storage' -o -name 'docs' \) -print)
+          if [ -n "$bad" ]; then
+            echo "::error::Private or build-only files in the package:"; echo "$bad"; exit 1
+          fi
+          odd=$(find . -type f | sed 's|^\./||' | grep -Ev '^[A-Za-z0-9._/@+-]+$' || true)
+          if [ -n "$odd" ]; then
+            echo "::error::Rename these files (letters, digits, . _ - / @ + only):"; echo "$odd"; exit 1
+          fi
+          for need in index.php .htaccess config/config.php partials/form.php; do
+            [ -f "$need" ] || { echo "::error::$need is missing from the package"; exit 1; }
+          done
+          echo "Package gate passed: $(find . -type f | wc -l) files."
+
+      - name: PHP syntax check
+        run: |
+          set -euo pipefail
+          command -v php >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq php-cli; }
+          find "$STAGE" -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+          echo "php -l passed"
+
+      - name: Check settings
+        run: |
+          set -euo pipefail
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set (see the top of this file)"; exit 1; }
+          done
+          case "$DEPLOY_PATH" in /|.|""|*..*) echo "::error::DEPLOY_PATH looks wrong: $DEPLOY_PATH"; exit 1;; esac
+          case "$DEPLOY_PROTOCOL" in
+            sftp) [ -n "$DEPLOY_HOST_KEY" ] || { echo "::error::DEPLOY_HOST_KEY is required for sftp"; exit 1; }
+                  [ -n "$DEPLOY_SSH_KEY$LFTP_PASSWORD" ] || { echo "::error::Set DEPLOY_SSH_KEY or DEPLOY_PASSWORD"; exit 1; } ;;
+            ftps) [ -n "$LFTP_PASSWORD" ] || { echo "::error::DEPLOY_PASSWORD is required for ftps"; exit 1; } ;;
+            *)    echo "::error::DEPLOY_PROTOCOL must be sftp or ftps (plain FTP sends the password in clear)"; exit 1 ;;
+          esac
+
+      - name: Prepare connection
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
+          OPEN="$RUNNER_TEMP/lftp-open"
+          {
+            echo "set cmd:fail-exit true"
+            echo "set net:max-retries 2"
+            echo "set net:timeout 30"
+            echo "set net:reconnect-interval-base 5"
+          } > "$OPEN"
+          if [ "$DEPLOY_PROTOCOL" = "sftp" ]; then
+            install -m 700 -d ~/.ssh
+            printf '%s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+            chmod 600 ~/.ssh/known_hosts
+            SSH="ssh -a -x -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+            if [ -n "$DEPLOY_SSH_KEY" ]; then
+              printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+              chmod 600 ~/.ssh/deploy_key
+              SSH="$SSH -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes"
+            fi
+            echo "set sftp:connect-program \"$SSH\"" >> "$OPEN"
+            PORT="${DEPLOY_PORT:-22}"
+            if [ -n "$DEPLOY_SSH_KEY" ]; then
+              echo "open -u \"$DEPLOY_USER,\" -p $PORT sftp://$DEPLOY_HOST" >> "$OPEN"
+            else
+              echo "open --env-password -u \"$DEPLOY_USER\" -p $PORT sftp://$DEPLOY_HOST" >> "$OPEN"
+            fi
+          else
+            {
+              echo "set ftp:ssl-force true"
+              echo "set ftp:ssl-protect-data true"
+              echo "set ssl:verify-certificate true"
+              echo "set ftp:passive-mode true"
+              echo "open --env-password -u \"$DEPLOY_USER\" -p ${DEPLOY_PORT:-21} ftp://$DEPLOY_HOST"
+            } >> "$OPEN"
+          fi
+          # Fails here (not halfway through an upload) when the login or folder is wrong.
+          lftp -c "source $OPEN; cd \"$DEPLOY_PATH\"; pwd" > /dev/null
+          echo "Connected to $DEPLOY_PROTOCOL://$DEPLOY_HOST, folder $DEPLOY_PATH"
+
+      - name: Work out what changed
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP"
+          (cd "$STAGE" && find . -type f -print0 | sort -z | xargs -0 sha256sum \
+            | sed -E 's|^([0-9a-f]{64}) [ *][.]/|\1  |') > "$T/new.manifest"
+          : > "$T/old.manifest"
+          if [ "$FULL" != "true" ]; then
+            lftp -c "source $T/lftp-open; cd \"$DEPLOY_PATH\"; get .deploy-manifest -o $T/old.manifest" 2>/dev/null \
+              || { echo "No list on the server yet: this run uploads every file."; : > "$T/old.manifest"; }
+          fi
+          # Lines are "<64 hex>  <path>": the path starts at column 67. FILENAME == ARGV[1] (not
+          # NR==FNR, which is also true for the 2nd file when the 1st is empty on a first deploy).
+          awk 'FILENAME == ARGV[1] { old[substr($0,67)] = substr($0,1,64); next }
+               { p = substr($0,67); if (old[p] != substr($0,1,64)) print p }' "$T/old.manifest" "$T/new.manifest" > "$T/upload.list"
+          awk 'FILENAME == ARGV[1] { keep[substr($0,67)] = 1; next }
+               length($0) > 66 && !(substr($0,67) in keep) { print substr($0,67) }' "$T/new.manifest" "$T/old.manifest" > "$T/delete.list"
+          up=$(wc -l < "$T/upload.list"); del=$(wc -l < "$T/delete.list"); total=$(wc -l < "$T/new.manifest")
+          echo "Upload: $up of $total files. Remove: $del."
+          if [ "$del" -gt 100 ]; then
+            echo "::error::$del files would be removed from the server. Check the build; run with full=true to start over."; exit 1
+          fi
+          {
+            echo "### Deploy: $up of $total files to upload, $del to remove"
+            echo '```'; head -n 200 "$T/upload.list"; [ "$del" -gt 0 ] && { echo "-- removed --"; cat "$T/delete.list"; }; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload changed files
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP"
+          S="$T/lftp-upload"
+          {
+            echo "source $T/lftp-open"
+            echo "cd \"$DEPLOY_PATH\""
+            # Folders first (each once), then the files, then removals.
+            grep '/' "$T/upload.list" | sed 's|/[^/]*$||' | sort -u | while read -r d; do echo "mkdir -p -f \"$d\""; done
+            while read -r f; do echo "put \"$STAGE/$f\" -o \"$f\""; done < "$T/upload.list"
+            while read -r f; do echo "rm -f \"$f\""; done < "$T/delete.list"
+            # The list goes up LAST: if anything above fails, the next run retries the same files.
+            echo "put \"$T/new.manifest\" -o .deploy-manifest"
+          } > "$S"
+          if [ ! -s "$T/upload.list" ] && [ ! -s "$T/delete.list" ]; then
+            echo "Nothing changed on the server."
+          fi
+          lftp -f "$S"
+          echo "Deploy done."
+
+      - name: Clean up keys
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/known_hosts "$RUNNER_TEMP/lftp-open" "$RUNNER_TEMP/lftp-upload"

@@ -1,16 +1,29 @@
 <?php
 // ----------------------------------------------
-// Minimum PHP version guard — MUST be the first executable statement.
+// Direct-access guard. Every include checks LP_APP (defined here); this file is
+// the one that defines it, so it checks the requested script instead.
+// .htaccess already blocks /config/, but nginx (some staging hosts) ignores
+// .htaccess, and a directly requested include runs without this file's
+// error_reporting(0), which can print absolute paths.
 // ----------------------------------------------
-// This runs before config/functions.php pulls in image.php, which uses the
-// null-coalescing assignment operator (??=, PHP 7.4+). A parse error cannot be
-// caught at runtime — PHP parses an entire file before executing any of it —
-// so the only way to fail gracefully on an older host is to exit here, before
-// that file is ever required. Do not move this below the require lines.
-if (version_compare(PHP_VERSION, '7.4.0', '<')) {
+if (realpath(__FILE__) === realpath($_SERVER['SCRIPT_FILENAME'] ?? '')) {
+    http_response_code(403);
+    exit;
+}
+if (!defined('LP_APP')) {
+    define('LP_APP', true);
+}
+
+// ----------------------------------------------
+// Minimum PHP version guard: the first check after the access guard.
+// ----------------------------------------------
+// PHP 8.0 and older are out of security support. The helpers use 8.1 syntax,
+// and a parse error can't be caught at runtime, so fail here with a clear
+// message before those files are required. Do not move this below the requires.
+if (version_compare(PHP_VERSION, '8.1.0', '<')) {
     http_response_code(500);
     header('Content-Type: text/plain; charset=UTF-8');
-    exit("This site requires PHP 7.4 or newer. This server is running PHP " . PHP_VERSION . ".\n"
+    exit("This site requires PHP 8.1 or newer (8.3+ recommended). This server is running PHP " . PHP_VERSION . ".\n"
        . "In cPanel: Software > MultiPHP Manager (or Select PHP Version).\n");
 }
 
@@ -26,7 +39,7 @@ require_once(__DIR__ . '/env.php');
 // before letting it flow anywhere user-visible.
 //
 // Allowlist syntax: comma-separated. Supports *.suffix wildcards.
-//   ALLOWED_HOSTS=angel.com, www.angel.com, *.angel.com
+//   ALLOWED_HOSTS=example.com, www.example.com, *.example.com
 // Leave ALLOWED_HOSTS blank for local development — localhost / .test /
 // .local / 192.168.* are always trusted automatically.
 
@@ -65,7 +78,7 @@ foreach ($allowedHosts as $pattern) {
     if ($pattern === '') continue;
     if ($pattern === $hostName) { $hostAllowed = true; break; }
     if (substr($pattern, 0, 2) === '*.') {
-        $suffix = substr($pattern, 1);         // ".angel.com"
+        $suffix = substr($pattern, 1);         // ".example.com"
         $hl = strlen($hostName);
         $sl = strlen($suffix);
         if ($hl > $sl && substr($hostName, -$sl) === $suffix) {
@@ -136,7 +149,11 @@ $jsTime = file_exists($mainJsFile) ? filemtime($mainJsFile) : 0;
 $jscssversion = max($cssTime, $jsTime) ?: time();
 
 // Site-wide config
-$site = "";
+// $site is the BRAND (OG site_name, author, email From-name, JSON-LD name).
+// $page_title is this page's own title. A page sets it after requiring this
+// file; the <title> becomes "$page_title | $site", or $site alone when empty.
+$site       = "";
+$page_title = "";
 
 // ----------------------------------------------
 // Protocol detection — proxy aware
@@ -214,7 +231,7 @@ $bcc_email = env('FORM_BCC_EMAIL', '');
 
 // Automatically generate no-reply from the registered domain.
 // Uses the port-stripped $hostName so emails are clean even on dev (localhost:3000 → localhost).
-// Strips leading "www." and any subdomain layers — landing.angel.com → angel.com → no-reply@angel.com.
+// Strips leading "www." and any subdomain layers — landing.example.com → example.com → no-reply@example.com.
 $host_clean = preg_replace('/^www\./i', '', $hostName);
 $parts      = explode('.', $host_clean);
 $len        = count($parts);
@@ -268,6 +285,52 @@ $recaptcha_server_secret = env('RECAPTCHA_SECRET_KEY', '');
 // Saves ~185 KB of CSS+JS on pages that don't need them.
 $useSwiper = false;  // Swiper.js + CSS — sliders / carousels
 $useAos    = false;  // AOS.js + CSS — scroll-triggered animations
+
+// ----------------------------------------------
+// Tracking: IDs come from .env, nothing loads while they are empty.
+// ----------------------------------------------
+// Each ID is checked against its format, so a typo or an injected value can
+// never reach the page as script. See config/tracking.php.
+$gtm_id        = preg_match('/^GTM-[A-Z0-9]{4,12}$/', (string) env('GTM_ID', '')) ? env('GTM_ID') : '';
+$ga4_id        = preg_match('/^G-[A-Z0-9]{4,14}$/', (string) env('GA4_ID', '')) ? env('GA4_ID') : '';
+$meta_pixel_id = preg_match('/^\d{10,20}$/', (string) env('META_PIXEL_ID', '')) ? env('META_PIXEL_ID') : '';
+
+// Form attribution (assets/js/source/attribution.js). How long the first visit
+// is kept in the browser (days; 0 = this visit only) and the consent mode:
+// auto (reads Google Consent Mode), banner (your banner calls
+// window.lpConsent(true|false)), none (no banner).
+$attribution_days    = max(0, (int) env('ATTRIBUTION_DAYS', '90'));
+$attribution_consent = in_array(env('ATTRIBUTION_CONSENT', 'auto'), ['auto', 'banner', 'none'], true)
+    ? env('ATTRIBUTION_CONSENT', 'auto') : 'auto';
+
+// ----------------------------------------------
+// Form protection
+// ----------------------------------------------
+// Per-IP limits, file based (storage/ratelimit/). A send = a submission that
+// passed validation and would email someone.
+$form_rate_sends    = max(1, (int) env('FORM_RATE_LIMIT', '5'));     // sends per window
+$form_rate_attempts = max($form_rate_sends, (int) env('FORM_RATE_ATTEMPTS', '30')); // any POST
+$form_rate_window   = max(60, (int) env('FORM_RATE_WINDOW', '600'));  // seconds
+
+// Local test mode: on a local dev host only, MAIL_DRY_RUN=1 writes the email
+// to storage/mail/ instead of sending it, and an empty RECAPTCHA_SECRET_KEY
+// skips the captcha. Neither works on a live host.
+$mail_dry_run = $isLocalDev && env('MAIL_DRY_RUN', '') === '1';
+
+// ----------------------------------------------
+// SEO: pages listed in sitemap.xml (paths relative to the site URL;
+// '' = the home page). The thank-you page is never listed.
+// ----------------------------------------------
+$sitemap_pages = [''];
+
+// ----------------------------------------------
+// Security headers (config/security.php). CSP_MODE in .env:
+// report (default, Content-Security-Policy-Report-Only), enforce, off.
+// Add hosts a page needs to $csp_extra, e.g. ['img-src' => ['https://cdn.example.com']].
+// ----------------------------------------------
+$csp_extra = [];
+require_once(__DIR__ . '/security.php');
+send_security_headers();
 
 // Global content (shared data or meta)
 require_once(__DIR__ . '/../data/global-content.php');

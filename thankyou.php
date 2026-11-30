@@ -10,8 +10,13 @@ $isThankYou = true;
 // SEO: a conversion page must not be indexed, and must not claim the site root
 // as its canonical. Both were inherited from header.php's old hardcoded values,
 // which meant this page was indexable AND told Google it was the homepage.
-$robots    = 'noindex, follow';
-$canonical = $site_url . 'thankyou';
+$robots     = 'noindex, follow';
+$canonical  = $site_url . 'thankyou';
+$page_title = 'Thank you';
+$jsonld     = false;   // no LocalBusiness / FAQ markup on a conversion page
+
+// The generate_lead event fires here from assets/js/source/attribution.js,
+// once per sent form (a refresh or a direct visit pushes nothing).
 
 include(__DIR__ . '/partials/header.php');
 ?>

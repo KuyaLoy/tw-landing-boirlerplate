@@ -16,8 +16,28 @@
  * unrelated functions to this entry file.
  */
 
+// Include only: a direct request gets 403 (config.php defines LP_APP).
+if (!defined('LP_APP')) {
+    http_response_code(403);
+    exit;
+}
+
+
 require_once __DIR__ . '/image.php';
 require_once __DIR__ . '/svg.php';
+require_once __DIR__ . '/tracking.php';
+require_once __DIR__ . '/forms.php';
+
+if (!function_exists('e')) {
+    /**
+     * Escape for HTML text and attributes. Use for every value that reaches
+     * the page, config values included: <?= e($site) ?>.
+     */
+    function e($value): string
+    {
+        return htmlspecialchars((string) $value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+}
 
 
 // ============================================================
@@ -62,7 +82,16 @@ function get_config_warnings(): array
         $warnings[] = '[Env] RECAPTCHA_SITE_KEY is not set in .env — captcha widget will not render.';
     }
     if (!isset($recaptcha_server_secret) || trim((string) $recaptcha_server_secret) === '') {
-        $warnings[] = '[Env] RECAPTCHA_SECRET_KEY is not set in .env — captcha verification will reject every submission.';
+        $warnings[] = '[Env] RECAPTCHA_SECRET_KEY is not set in .env — a live host refuses every submission (a local host skips the captcha).';
+    }
+    if (!empty($GLOBALS['mail_dry_run'])) {
+        $warnings[] = '[Env] MAIL_DRY_RUN=1: form emails are written to storage/mail/, not sent (local hosts only).';
+    }
+    foreach (['GTM_ID' => '/^GTM-[A-Z0-9]{4,12}$/', 'GA4_ID' => '/^G-[A-Z0-9]{4,14}$/', 'META_PIXEL_ID' => '/^\d{10,20}$/'] as $key => $re) {
+        $v = (string) env($key, '');
+        if ($v !== '' && !preg_match($re, $v)) {
+            $warnings[] = "[Env] {$key} doesn't look right, so it is not loaded. Check the value in .env.";
+        }
     }
 
     // ---- Production hardening (only flag when NOT in dev) ----

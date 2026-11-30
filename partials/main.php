@@ -1,3 +1,4 @@
+<?php if (!defined('LP_APP')) { http_response_code(403); exit; } // include only ?>
 <?php /*
   ╔══════════════════════════════════════════════════════════════════════╗
   ║  WELCOME PAGE — DELETE EVERYTHING BETWEEN THE START / END MARKERS    ║
@@ -18,9 +19,7 @@
     <div class="flex items-center justify-between gap-4 py-5">
       <a href="<?= $basePath ?>" class="flex items-center gap-2.5 text-lg font-bold text-primary">
         <span class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-white">
-          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
-          </svg>
+          <?php icon('bolt', 'h-5 w-5'); ?>
         </span>
         <span>Boilerplate</span>
       </a>
@@ -28,7 +27,7 @@
       <nav class="hidden items-center gap-7 text-sm font-medium text-gray-600 md:flex" aria-label="Primary">
         <a href="#features" class="transition hover:text-primary">Features</a>
         <a href="#stack" class="transition hover:text-primary">Stack</a>
-        <a href="#start" class="transition hover:text-primary">Get started</a>
+        <a href="#lead-form" class="transition hover:text-primary">Contact</a>
       </nav>
 
       <a href="#start" class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90">
@@ -64,9 +63,7 @@
         <div id="start" class="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <a href="#features" class="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-3 font-semibold text-white transition hover:opacity-90">
             Explore features
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M5 12h14M13 5l7 7-7 7" />
-            </svg>
+            <?php icon('arrow-right', 'h-4 w-4'); ?>
           </a>
           <a href="#stack" class="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-6 py-3 font-semibold text-gray-900 transition hover:border-primary hover:text-primary">
             View the stack
@@ -102,10 +99,7 @@
         <!-- Feature 1 -->
         <article class="group rounded-2xl border border-gray-100 bg-white p-6 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg">
           <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition group-hover:bg-primary group-hover:text-white">
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-              <path d="M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12" />
-            </svg>
+            <?php icon('box', 'h-6 w-6'); ?>
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">Tailwind 4 ready</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
@@ -117,11 +111,7 @@
         <!-- Feature 2 -->
         <article class="group rounded-2xl border border-gray-100 bg-white p-6 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg">
           <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition group-hover:bg-primary group-hover:text-white">
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <circle cx="9" cy="9" r="2" />
-              <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
-            </svg>
+            <?php icon('image', 'h-6 w-6'); ?>
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">Smart image pipeline</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
@@ -133,14 +123,11 @@
         <!-- Feature 3 -->
         <article class="group rounded-2xl border border-gray-100 bg-white p-6 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg">
           <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition group-hover:bg-primary group-hover:text-white">
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="11" width="18" height="11" rx="2" />
-              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-            </svg>
+            <?php icon('lock', 'h-6 w-6'); ?>
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">Form, hardened</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
-            reCAPTCHA v3 + honeypot + header-injection-safe email. Auto-detects SMTP from
+            reCAPTCHA v3, honeypot, per-IP rate limit, inline errors and the 11-field lead attribution. SMTP from
             <code class="rounded bg-gray-100 px-1 font-mono text-[0.85em]">.env</code>; falls back to native mail().
           </p>
         </article>
@@ -148,9 +135,7 @@
         <!-- Feature 4 -->
         <article class="group rounded-2xl border border-gray-100 bg-white p-6 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg">
           <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition group-hover:bg-primary group-hover:text-white">
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
-            </svg>
+            <?php icon('bolt', 'h-6 w-6'); ?>
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">Critical CSS inlined</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
@@ -162,10 +147,7 @@
         <!-- Feature 5 -->
         <article class="group rounded-2xl border border-gray-100 bg-white p-6 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg">
           <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition group-hover:bg-primary group-hover:text-white">
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10" />
-              <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-            </svg>
+            <?php icon('globe', 'h-6 w-6'); ?>
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">Subfolder-safe paths</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
@@ -178,14 +160,11 @@
         <!-- Feature 6 -->
         <article class="group rounded-2xl border border-gray-100 bg-white p-6 transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg">
           <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary transition group-hover:bg-primary group-hover:text-white">
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2 2 7l10 5 10-5-10-5z" />
-              <path d="m2 17 10 5 10-5M2 12l10 5 10-5" />
-            </svg>
+            <?php icon('layers', 'h-6 w-6'); ?>
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">AI-friendly</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
-            Bundled <code class="rounded bg-gray-100 px-1 font-mono text-[0.85em]">.claude-template/</code>
+            Bundled <code class="rounded bg-gray-100 px-1 font-mono text-[0.85em]">.claude/</code>
             with agents for Figma → code, accessibility, performance, and security review.
           </p>
         </article>
@@ -203,7 +182,7 @@
       </p>
       <div class="mt-8 grid grid-cols-2 gap-x-6 gap-y-8 text-center sm:grid-cols-3 lg:grid-cols-6">
         <div>
-          <p class="text-2xl font-bold text-gray-900">PHP 8</p>
+          <p class="text-2xl font-bold text-gray-900">PHP 8.1+</p>
           <p class="mt-1 text-xs text-gray-500">Plain partials</p>
         </div>
         <div>
@@ -226,6 +205,18 @@
           <p class="text-2xl font-bold text-gray-900">BrowserSync</p>
           <p class="mt-1 text-xs text-gray-500">Live reload</p>
         </div>
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ===== Contact form (partials/lead-form.php; keep it when you replace the welcome page) ===== -->
+  <section class="py-20 md:py-28">
+    <div class="container">
+      <div class="mx-auto max-w-xl">
+        <h2 class="text-center text-3xl font-bold tracking-tight text-gray-900 md:text-4xl">Get in touch</h2>
+        <p class="mt-4 text-center text-lg text-gray-600">The form posts to partials/form.php. Try it with ?utm_source=test in the address.</p>
+        <?php include __DIR__ . '/lead-form.php'; ?>
       </div>
     </div>
   </section>
@@ -263,7 +254,7 @@
   <div class="container">
     <div class="flex flex-col items-center justify-between gap-4 text-sm text-gray-500 sm:flex-row">
       <p>
-        &copy; <?= date('Y'); ?> <?= htmlspecialchars($site ?: 'Your Company') ?>. Built with this boilerplate.
+        &copy; <?= date('Y'); ?> <?= e($site ?: 'Your Company') ?>. Built with this boilerplate.
       </p>
       <div class="flex items-center gap-5">
         <a href="#" class="transition hover:text-primary">Privacy</a>

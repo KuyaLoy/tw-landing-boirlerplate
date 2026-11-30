@@ -1,15 +1,32 @@
 <?php
+/**
+ * partials/form.php: the lead form's POST endpoint (the only partial that is a
+ * real page; .htaccess lets it through).
+ *
+ * Order: method, attempt limit, honeypot, field checks (all at once, so the
+ * visitor sees every error together), reCAPTCHA, send limit, email, send.
+ * Field checks run BEFORE reCAPTCHA: a token is single-use, so a typo no
+ * longer burns it.
+ *
+ * Answers: JSON when the browser asks for it (the JS submit in script.js),
+ * else a 303 redirect: to thankyou on success, back to the form with inline
+ * errors on failure (config/forms.php). No alert(), no history.back().
+ */
 require_once __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/../config/forms.php';
+require_once __DIR__ . '/../config/attribution.php';
+require_once __DIR__ . '/../config/rate-limit.php';
+
+/** An error the visitor may read (anything else gets a generic message). */
+class FormError extends Exception
+{
+}
 
 /**
  * POST the token to Google's siteverify endpoint.
  *
- * Uses cURL when available, and falls back to a stream context otherwise.
- * The old version called curl_init() unguarded: on a host without ext-curl
- * that throws an Error, and Error does not extend Exception — so the
- * catch block at the bottom of this file never ran and the visitor got a
- * blank 500 instead of a message. Some minimal/hardened shared hosts, and
- * some cPanel PHP selectors with a trimmed extension set, ship without it.
+ * Uses cURL when available, and falls back to a stream context otherwise
+ * (some trimmed cPanel PHP builds ship without ext-curl).
  *
  * @return string|false  Raw JSON response, or false on transport failure.
  */
@@ -30,8 +47,6 @@ function verify_recaptcha(string $secret, string $response)
     curl_setopt($c, CURLOPT_TIMEOUT, 10);
     curl_setopt($c, CURLOPT_CONNECTTIMEOUT, 5);
     $result = curl_exec($c);
-    // PHP 8+ auto-closes curl handles when they go out of scope; explicit
-    // curl_close() is deprecated and a no-op.
     return $result ?: false;
   }
 
@@ -55,21 +70,16 @@ function verify_recaptcha(string $secret, string $response)
     return $result ?: false;
   }
 
-  // Neither transport available — the caller turns this into a clear message.
+  // Neither transport available: the caller turns this into a clear message.
   return false;
 }
 
 /**
  * Is this address at a free consumer mail provider?
  *
- * Used to decide whether to set a Reply-To header. SpamAssassin's
- * FREEMAIL_FORGED_REPLYTO rule fires when Reply-To is freemail but From is a
- * business domain — the classic phishing shape — and scores 2.1-2.5 out of a
- * 5.0 spam threshold. That is the single largest penalty on this email, and it
- * applies to most consumer leads on a landing page.
- *
- * When true, we omit Reply-To and surface the address prominently in the body
- * instead, so nothing is lost but the penalty disappears.
+ * SpamAssassin's FREEMAIL_FORGED_REPLYTO fires when Reply-To is freemail but
+ * From is a business domain (scores 2.1-2.5 of a 5.0 threshold). For freemail
+ * leads we omit Reply-To and show the address at the top of the body instead.
  */
 function is_freemail(string $email): bool
 {
@@ -88,24 +98,19 @@ function is_freemail(string $email): bool
   return in_array($domain, $freemail, true);
 }
 
-/**
- * Encode a UTF-8 body as quoted-printable, wrapped at 76 chars.
- *
- * Replaces Content-Transfer-Encoding: 8bit, which requires the receiving MTA to
- * advertise 8BITMIME. QP is universally safe and clears MIME_QP_LONG_LINE.
- */
+/** Quoted-printable (universally safe, unlike 8bit; clears MIME_QP_LONG_LINE). */
 function qp_encode(string $s): string
 {
   return quoted_printable_encode($s);
 }
 
 /**
- * Build the plain-text alternative from the field data.
+ * Build the plain-text alternative from the field data (not strip_tags() on
+ * the HTML, so a redesign of the HTML can never degrade the text part).
  *
- * Authored from $fields rather than strip_tags() on the HTML, so a future
- * redesign of the HTML template can never silently degrade the text part.
+ * @param array<int, array{0:string,1:string}> $attribution [label, value] rows
  */
-function build_plain_text(array $fields, string $siteName, string $replyNotice = ''): string
+function build_plain_text(array $fields, string $siteName, string $replyNotice = '', array $attribution = []): string
 {
   $out = "New enquiry\n" . str_repeat('=', 40) . "\n\n";
   if ($replyNotice !== '') {
@@ -118,6 +123,12 @@ function build_plain_text(array $fields, string $siteName, string $replyNotice =
   foreach ($fields as $label => $value) {
     $out .= str_pad($label . ':', $width + 2) . $value . "\n";
   }
+  if ($attribution) {
+    $out .= "\nLead Attribution\n" . str_repeat('-', 40) . "\n";
+    foreach ($attribution as $row) {
+      $out .= $row[0] . ': ' . $row[1] . "\n";
+    }
+  }
   $out .= "\nPlease follow up with this prospect at your earliest convenience.\n\n";
   $out .= "--\n" . $siteName . "\n";
   return $out;
@@ -125,26 +136,17 @@ function build_plain_text(array $fields, string $siteName, string $replyNotice =
 
 /**
  * Strip CR/LF (and any other control chars) from a value before it goes into
- * an email header. Without this, attacker input like "Bob\r\nBcc: evil@x.com"
- * would inject extra headers — the classic email-header-injection vuln.
- *
- * Use this on ANY user-supplied value that ends up in a header (From, Reply-To,
- * Subject, Cc, Bcc, etc.). Body fields don't need it.
+ * an email header. Without this, "Bob\r\nBcc: evil@x.com" injects headers.
+ * Use on ANY user-supplied value that ends up in a header.
  */
 function header_safe(string $value): string
 {
-  // Remove all ASCII control chars (0x00–0x1F, 0x7F) which includes \r and \n
   return trim(preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $value));
 }
 
 /**
  * Send the form email via SMTP using the bundled PHPMailer (lib/PHPMailer/).
- *
- * Called only when SMTP_HOST is set in .env. SMTP credentials, port, and
- * encryption all come from environment variables. Returns true on success,
- * false on any SMTP-side failure (auth rejected, connection refused, etc.).
- *
- * @return bool
+ * Called only when SMTP_HOST is set in .env.
  */
 function sendViaSmtp(
   string $to,
@@ -166,7 +168,6 @@ function sendViaSmtp(
   $mail = new \PHPMailer\PHPMailer\PHPMailer(true);
 
   try {
-    // Transport — SMTP with auth
     $mail->isSMTP();
     $mail->Host       = env('SMTP_HOST', '');
     $mail->Port       = (int) env('SMTP_PORT', '587');
@@ -185,14 +186,10 @@ function sendViaSmtp(
       $mail->SMTPSecure = \PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_STARTTLS;
     }
 
-    $mail->CharSet = 'UTF-8';
-    // quoted-printable, not 8bit — 8bit needs the receiving MTA to advertise
-    // 8BITMIME. Matches the mail() path so both transports emit the same thing.
+    $mail->CharSet  = 'UTF-8';
     $mail->Encoding = \PHPMailer\PHPMailer\PHPMailer::ENCODING_QUOTED_PRINTABLE;
-    // Don't advertise the mailer version to spam filters.
-    $mail->XMailer = ' ';
+    $mail->XMailer  = ' '; // don't advertise the mailer version
 
-    // Addresses
     $fromName = env('SMTP_FROM_NAME', '') ?: $siteName;
     $mail->setFrom($no_reply_email, $fromName);
     $mail->addAddress($to);
@@ -206,129 +203,184 @@ function sendViaSmtp(
       $mail->addBCC($bcc);
     }
 
-    // Message
     $mail->MessageID = $messageId;
     $mail->isHTML(true);
     $mail->Subject = $subject;
     $mail->Body    = $html;
-    // Use the authored text part, NOT strip_tags() on the HTML. The old
-    // derivation produced a wall of collapsed whitespace and table markup
-    // remnants, and would silently degrade whenever the HTML was redesigned.
     $mail->AltBody = $text;
 
     return $mail->send();
-    // Non-capturing catch — `catch (Exception)` without a variable — is PHP
-    // 8.0+ syntax and a fatal ParseError on 7.4. Keep the $e.
   } catch (\PHPMailer\PHPMailer\Exception $e) {
-    // ErrorInfo carries the SMTP-side error; surfaces in PHP error log.
-    // In dev mode (set in config.php), this also reaches the browser.
     error_log('SMTP send failed: ' . $mail->ErrorInfo);
     return false;
   }
 }
 
+/**
+ * Answer a failed submit: JSON for the JS submit, else keep the errors and the
+ * typed values for one request and send the visitor back to the form.
+ *
+ * @param array<string,string> $errors field name => message
+ */
+function form_fail(array $errors, string $message, int $status = 422): void
+{
+  if (form_wants_json()) {
+    http_response_code($status);
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo json_encode(['ok' => false, 'message' => $message, 'errors' => (object) $errors],
+      JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE);
+    exit;
+  }
+  $old = [];
+  foreach (['full_name' => 200, 'email' => 254, 'contact_number' => 30, 'notes' => 5000] as $name => $max) {
+    $old[$name] = mb_substr(trim((string) ($_POST[$name] ?? '')), 0, $max);
+  }
+  form_flash_put($errors + ($message !== '' ? ['_form' => $message] : []), $old);
+  header('Location: ' . form_back_url(), true, 303);
+  exit;
+}
+
+/** Answer a successful submit (or a bot we pretend to accept). */
+function form_success(): void
+{
+  global $basePath;
+  $to = $basePath . 'thankyou';
+  if (form_wants_json()) {
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo json_encode(['ok' => true, 'redirect' => $to], JSON_UNESCAPED_SLASHES);
+    exit;
+  }
+  header('Location: ' . $to, true, 303);
+  exit;
+}
+
+/** Local dry run: write the email to storage/mail/ instead of sending it. */
+function write_dry_run_mail(string $to, string $subject, string $headers, string $body): bool
+{
+  $file = storage_dir('mail') . '/' . date('Ymd-His') . '-' . bin2hex(random_bytes(3)) . '.eml';
+  $ok   = @file_put_contents($file, "To: {$to}\r\nSubject: {$subject}\r\n{$headers}\r\n{$body}") !== false;
+  error_log('MAIL_DRY_RUN: email written to ' . $file);
+  return $ok;
+}
+
 // Only allow POST
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
   http_response_code(405);
+  header('Allow: POST');
   exit('Method Not Allowed');
 }
 
 try {
-  // 1) Honeypot
+  // 1) Attempt limit: any POST from this IP (FORM_RATE_ATTEMPTS per window).
+  if (rate_limit_hit('form-attempt', $form_rate_attempts, $form_rate_window)) {
+    form_fail([], 'Too many attempts. Please wait a few minutes and try again.', 429);
+  }
+
+  // 2) Honeypot. A bot gets the normal success answer and no email, so it
+  //    learns nothing about what gave it away.
   if (!empty($_POST['honeypot'] ?? '')) {
-    throw new Exception('Bot detected');
-  }
-  // 2) reCAPTCHA token
-  if (empty($_POST['token'] ?? '')) {
-    throw new Exception('No reCAPTCHA token');
+    error_log('Form: honeypot filled, submission dropped.');
+    form_success();
   }
 
-  // verify reCAPTCHA (POST — keeps secret out of server logs)
-  $verify = verify_recaptcha($recaptcha_server_secret, $_POST['token']);
-  if ($verify === false) {
-    // Distinguishes "no way to reach Google" from "Google said no", so a host
-    // missing both ext-curl and allow_url_fopen produces an actionable message
-    // in the log instead of a silent, permanent rejection of every lead.
-    error_log('reCAPTCHA transport failed: no cURL and allow_url_fopen is off, or the request timed out.');
-    throw new Exception('Could not verify the form right now. Please try again in a moment.');
-  }
-  $recap = json_decode($verify);
-  if (!$recap || empty($recap->success) || $recap->success !== true) {
-    throw new Exception('reCAPTCHA verification failed.');
-  }
-  // score is only present on v3 responses. Reading it unguarded on a v2 key
-  // emits "Undefined property" and null < 0.5 is true, so EVERY submission was
-  // rejected with the misleading "Low reCAPTCHA score" — masking the real
-  // problem, which is that the wrong key type is configured.
-  if (!isset($recap->score)) {
-    error_log('reCAPTCHA response has no score — v2 keys configured? v3 keys are required.');
-    throw new Exception('Captcha misconfigured. Please contact the site owner.');
-  }
-  if ($recap->score < 0.5) {
-    throw new Exception('Low reCAPTCHA score. Please try again.');
-  }
-
-  // 3) Collect form fields
-  // Deliberately NOT strip_tags(). Escaping belongs at the output boundary,
-  // and it happens there: htmlspecialchars() for the email body,
-  // header_safe() for anything entering a header. strip_tags() on input is
-  // both redundant and lossy — it silently deletes legitimate customer text
-  // ("3 <units> ASAP" arrived as "3  ASAP", "Smith <Ltd>" lost its suffix),
-  // and it never protected the HTML context anyway since it leaves & and a
-  // lone < unencoded.
-  //
+  // 3) Collect form fields.
+  // Deliberately NOT strip_tags(): escaping happens at the output boundary
+  // (htmlspecialchars() for the email body, header_safe() for headers), and
+  // strip_tags() on input is lossy ("3 <units> ASAP" arrived as "3  ASAP").
   // Length caps stop a bot posting megabytes into the email body.
-  $full_name       = mb_substr(trim($_POST['full_name'] ?? ''), 0, 200);
-  $contact_number  = preg_replace('/\D+/', '', trim($_POST['contact_number'] ?? ''));
-  $email_address   = mb_substr(trim($_POST['email'] ?? ''), 0, 254); // RFC 5321 max
-  $notes           = mb_substr(trim($_POST['notes'] ?? ''), 0, 5000);
+  $full_name       = mb_substr(trim((string) ($_POST['full_name'] ?? '')), 0, 200);
+  $contact_number  = preg_replace('/\D+/', '', trim((string) ($_POST['contact_number'] ?? '')));
+  $email_address   = mb_substr(trim((string) ($_POST['email'] ?? '')), 0, 254); // RFC 5321 max
+  $notes           = mb_substr(trim((string) ($_POST['notes'] ?? '')), 0, 5000);
 
-  // 4) Required checks
-  if (!$full_name || !$contact_number || !$email_address) {
-    throw new Exception('Please complete all required fields.');
+  // 4) Field checks: all at once, each error under its own field.
+  $errors = [];
+  if ($full_name === '') {
+    $errors['full_name'] = 'Please enter your name.';
   }
-  // Australian phone numbers only — pattern lives in config/config.php.
-  if (!preg_match($phone_pattern, $contact_number)) {
-    throw new Exception($phone_error);
+  if ($email_address === '') {
+    $errors['email'] = 'Please enter your email address.';
+  } elseif (!filter_var($email_address, FILTER_VALIDATE_EMAIL)) {
+    // Validate directly. FILTER_SANITIZE_EMAIL first would silently *repair*
+    // an invalid address into a valid-looking one and then accept it.
+    $errors['email'] = 'Please enter a valid email address.';
   }
-  // Validate directly. FILTER_SANITIZE_EMAIL first would silently *repair* an
-  // invalid address into a valid-looking one (a<script>@b.com -> ascript@b.com)
-  // and then accept it.
-  if (!filter_var($email_address, FILTER_VALIDATE_EMAIL)) {
-    throw new Exception('Invalid email address.');
+  if ($contact_number === '') {
+    $errors['contact_number'] = 'Please enter your phone number.';
+  } elseif (!preg_match($phone_pattern, $contact_number)) {
+    // Australian phone numbers only; pattern and message live in config.php.
+    $errors['contact_number'] = $phone_error;
+  }
+  if ($errors) {
+    form_fail($errors, 'Please check the highlighted fields.');
   }
 
-  // 5) Build email
-  $to       = $admin_email;
+  // 5) reCAPTCHA v3 (POST, keeps the secret out of server logs).
+  if ($recaptcha_server_secret === '') {
+    if (!$isLocalDev) {
+      error_log('RECAPTCHA_SECRET_KEY is not set in .env: every submission is refused on a live host.');
+      throw new FormError('This form is not configured yet. Please contact us by phone or email.');
+    }
+    error_log('Form: reCAPTCHA skipped (local host, no RECAPTCHA_SECRET_KEY).');
+  } else {
+    $token = (string) ($_POST['token'] ?? '');
+    if ($token === '') {
+      throw new FormError('Could not verify the form. Please try again.');
+    }
+    $verify = verify_recaptcha($recaptcha_server_secret, $token);
+    if ($verify === false) {
+      // "No way to reach Google" vs "Google said no": an actionable log line.
+      error_log('reCAPTCHA transport failed: no cURL and allow_url_fopen is off, or the request timed out.');
+      throw new FormError('Could not verify the form right now. Please try again in a moment.');
+    }
+    $recap = json_decode($verify);
+    if (!$recap || empty($recap->success) || $recap->success !== true) {
+      throw new FormError('Could not verify the form. Please try again.');
+    }
+    // score is only present on v3 responses: a missing score means v2 keys.
+    if (!isset($recap->score)) {
+      error_log('reCAPTCHA response has no score: v2 keys configured? v3 keys are required.');
+      throw new FormError('This form is not configured correctly. Please contact us by phone or email.');
+    }
+    if ($recap->score < 0.5) {
+      throw new FormError('Could not verify the form. Please try again.');
+    }
+  }
+
+  // 6) Send limit: submissions that would email someone (FORM_RATE_LIMIT).
+  if (rate_limit_hit('form-send', $form_rate_sends, $form_rate_window)) {
+    form_fail([], 'Too many enquiries from this connection. Please wait a few minutes or call us.', 429);
+  }
+
+  // 7) Build email
+  $to = $admin_email;
+  if ($to === '' && $mail_dry_run) {
+    $to = 'dry-run@localhost.test';
+  }
   if ($to === '') {
-    error_log('FORM_ADMIN_EMAIL is not set in .env — form submission had nowhere to go.');
-    throw new Exception('This form is not configured yet. Please contact the site owner.');
+    error_log('FORM_ADMIN_EMAIL is not set in .env: form submission had nowhere to go.');
+    throw new FormError('This form is not configured yet. Please contact us by phone or email.');
   }
   $subject  = str_replace('{name}', $full_name, $email_subject);
   $year     = date('Y');
   $logoUrl  = $baseUrl . 'assets/images/logo.png';
   $siteName = $site;
 
-  // ---- Smart Reply-To (see is_freemail() for the full reasoning) ----
-  // Business-domain lead  -> normal Reply-To header, no spam penalty.
-  // Freemail lead         -> no Reply-To; address shown at the top of the body.
+  // ---- Smart Reply-To (see is_freemail()) ----
   $leadIsFreemail = is_freemail($email_address);
   $replyNoticeTxt = $leadIsFreemail ? 'Reply to this lead: ' . $email_address : '';
 
   // ---- Escape every user value ONCE, before it reaches the heredoc ----
-  // Heredocs interpolate; they do NOT execute PHP tags. Escaping has to happen
-  // out here, not inline in the template.
+  // Heredocs interpolate; they do NOT execute PHP tags.
   $e = function ($v) {
     return htmlspecialchars((string) $v, ENT_QUOTES | ENT_HTML5, 'UTF-8');
   };
-  $full_name_e      = $e($full_name);
-  $email_address_e  = $e($email_address);
-  $contact_number_e = $e($contact_number);
-  $notes_e          = $e($notes);
-  $siteName_e       = $e($siteName);
+  $email_address_e = $e($email_address);
+  $siteName_e      = $e($siteName);
 
-  // Ordered field list — drives BOTH the HTML table and the plain-text part,
-  // so the two can never drift apart.
+  // Ordered field list: drives BOTH the HTML table and the plain-text part.
   $fields = [
     'Full Name'      => $full_name,
     'Email Address'  => $email_address,
@@ -338,31 +390,39 @@ try {
     $fields['Notes'] = $notes;
   }
 
+  // Where the lead came from: the company's 11 attribution rows (+ extras).
+  $attribution = attribution_rows($_POST);
+
   // ------------------------------------------------------------------
-  //  HTML part — house style. Per project, change only:
+  //  HTML part: house style. Per project, change only:
   //    $emailHeaderBg / $emailFooterBg  (from critical.css --brand-*)
   //    the logo, and the copy strings.
-  //  CSS custom properties do NOT work in email clients, so these are
-  //  literal hex values, never var(--brand-primary).
+  //  CSS custom properties do NOT work in email clients: literal hex only.
   // ------------------------------------------------------------------
-  $emailHeaderBg   = '#1a1a1a';   // dark bar behind the logo
+  $emailHeaderBg   = '#1a1a1a';   // dark bar behind the logo + attribution title
   $emailFooterBg   = '#f9f9f9';
   $emailFooterText = '#777777';
 
-  // Build the detail rows from $fields so the HTML and plain-text parts
-  // can never drift apart.
   $rowsHtml = '';
   foreach ($fields as $label => $value) {
-    $l = $e($label);
-    $v = nl2br($e($value));
     $rowsHtml .=
       '<tr>'
       . '<td width="35%" style="padding:10px; background-color:#fafafa; border:1px solid #dddddd; font-weight:bold; vertical-align:top;">'
-      . $l . ':</td>'
+      . $e($label) . ':</td>'
       . '<td style="padding:10px; background-color:#ffffff; border:1px solid #dddddd;">'
-      . $v . '</td>'
+      . nl2br($e($value)) . '</td>'
       . '</tr>';
   }
+
+  $cell = 'border:1px solid #dddddd; text-align:left; padding:8px 10px; vertical-align:top;';
+  $attributionHtml = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
+    . ' style="border-collapse:collapse; font-size:13px; line-height:1.4; margin-top:16px;">'
+    . '<tr><td colspan="2" style="' . $cell . ' background-color:' . $emailHeaderBg . '; border-color:' . $emailHeaderBg . '; color:#ffffff;"><b>Lead Attribution</b></td></tr>';
+  foreach ($attribution as $row) {
+    $attributionHtml .= '<tr><td width="38%" style="' . $cell . ' background-color:#fafafa; font-weight:bold;">' . $e($row[0])
+      . '</td><td style="' . $cell . ' word-break:break-all;">' . $e($row[1]) . '</td></tr>';
+  }
+  $attributionHtml .= '</table>';
 
   // Freemail leads get the address as a prominent body line instead of a
   // Reply-To header (see is_freemail()).
@@ -423,6 +483,7 @@ try {
                   style="border-collapse:collapse; font-size:14px;">
                   {$rowsHtml}
                 </table>
+                {$attributionHtml}
               </td>
             </tr>
 
@@ -454,27 +515,17 @@ try {
 </html>
 HTML;
 
-  // ------------------------------------------------------------------
-  //  Plain-text part
-  // ------------------------------------------------------------------
-  // Authored from $fields, NOT strip_tags() on the HTML — so a redesign of the
-  // template above can never silently degrade the text alternative.
-  // An HTML-only message trips SpamAssassin MIME_HTML_ONLY, and a real text
-  // part is long-standing deliverability practice at Gmail and Outlook.
-  $text = build_plain_text($fields, $siteName, $replyNoticeTxt);
+  // Plain-text part: authored from $fields, NOT strip_tags() on the HTML.
+  $text = build_plain_text($fields, $siteName, $replyNoticeTxt, $attribution);
 
   // ------------------------------------------------------------------
-  //  6) Headers — identical for both transports
+  //  8) Headers: identical for both transports
   // ------------------------------------------------------------------
-  // RFC 5322 Message-ID on the no-reply domain helps DMARC alignment.
-  // X-Mailer is deliberately NOT set: advertising "PHP/8.1.31" identifies the
-  // mailer to spam filters without any upside.
+  // X-Mailer is deliberately NOT set (it identifies the mailer to spam filters).
   $messageId = '<' . bin2hex(random_bytes(16)) . '@' . $emailDomain . '>';
   $boundary  = 'bnd_' . bin2hex(random_bytes(12));
 
-  // header_safe() strips CR/LF and other control chars. strip_tags() does NOT
-  // remove \r\n, so without this `full_name=Bob\r\nBcc: evil@x.com` would
-  // inject headers. Applied to the subject too — it also carries user input.
+  // header_safe() strips CR/LF and other control chars: no header injection.
   $full_name_h = header_safe($full_name);
   $siteName_h  = header_safe($siteName);
   $subject_h   = header_safe($subject);
@@ -482,9 +533,7 @@ HTML;
   $headers  = "MIME-Version: 1.0\r\n";
   $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
   $headers .= "From: {$siteName_h} <{$no_reply_email}>\r\n";
-  // Reply-To only for business-domain leads. A freemail Reply-To against a
-  // business From is the phishing shape SpamAssassin scores 2.1-2.5 for
-  // (FREEMAIL_FORGED_REPLYTO) — by far the largest penalty on this message.
+  // Reply-To only for business-domain leads (FREEMAIL_FORGED_REPLYTO).
   if (!$leadIsFreemail) {
     $headers .= "Reply-To: {$full_name_h} <{$email_address}>\r\n";
   }
@@ -494,10 +543,8 @@ HTML;
   if (!empty($cc_email))  $headers .= "Cc: {$cc_email}\r\n";
   if (!empty($bcc_email)) $headers .= "Bcc: {$bcc_email}\r\n";
 
-  // multipart/alternative body. Text part first, HTML second — clients render
-  // the LAST part they understand, so HTML wins wherever it is supported.
-  // quoted-printable replaces 8bit, which needs the receiving MTA to advertise
-  // 8BITMIME; QP is universally safe and wraps at 76 chars.
+  // multipart/alternative: text first, HTML last (clients show the last part
+  // they understand). quoted-printable, not 8bit.
   $body  = "--{$boundary}\r\n";
   $body .= "Content-Type: text/plain; charset=UTF-8\r\n";
   $body .= "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
@@ -508,16 +555,15 @@ HTML;
   $body .= qp_encode($html) . "\r\n";
   $body .= "--{$boundary}--\r\n";
 
-  // 7) Choose transport: SMTP (if configured in .env) or mail() (default)
+  // 9) Transport: dry run (local only) | SMTP (SMTP_HOST set) | mail() (default)
   $smtpHost = env('SMTP_HOST', '');
   $sent = false;
 
-  if ($smtpHost !== '') {
-    // SMTP path — uses bundled PHPMailer (see lib/PHPMailer/), which builds its
-    // own multipart message from Body + AltBody, so it takes $html and $text
-    // rather than the pre-assembled $body.
-    // Reply-To is passed only for business-domain leads, matching the mail()
-    // path exactly — an empty string tells sendViaSmtp() to skip the header.
+  if ($mail_dry_run) {
+    $sent = write_dry_run_mail($to, $subject_h, $headers, $body);
+  } elseif ($smtpHost !== '') {
+    // PHPMailer builds its own multipart message from Body + AltBody.
+    // Reply-To only for business-domain leads, matching the mail() path.
     $sent = sendViaSmtp(
       $to, $subject_h, $html, $text,
       $no_reply_email, $siteName_h,
@@ -527,28 +573,21 @@ HTML;
       $messageId
     );
   } else {
-    // mail() path — passes -f to set the envelope sender so SPF on $emailDomain
-    // has a chance to align (works on any host that whitelists the web user
-    // as a trusted MTA user — most shared hosts do).
+    // -f sets the envelope sender so SPF on $emailDomain can align.
     $sent = mail($to, $subject_h, $body, $headers, "-f {$no_reply_email}");
   }
 
-  if ($sent) {
-    header('Location: ' . $basePath . 'thankyou');
-    exit;
-  } else {
-    throw new Exception('Failed to send. Please try again later.');
+  if (!$sent) {
+    throw new FormError('Sorry, your enquiry could not be sent. Please try again later or call us.');
   }
-  // Throwable, not Exception. An Error (missing extension function, TypeError,
-  // etc.) does NOT extend Exception, so it used to escape this handler and the
-  // visitor got a blank 500 — with error_reporting(0) in production, no message
-  // and no clue. Catching Throwable means every failure produces a message.
+  form_success();
+
+  // Throwable, not Exception: an Error (TypeError, missing extension) must
+  // also produce a message instead of a blank 500.
+} catch (FormError $e) {
+  error_log('Form submission refused: ' . $e->getMessage());
+  form_fail([], $e->getMessage(), 400);
 } catch (Throwable $e) {
   error_log('Form submission failed: ' . $e->getMessage());
-  // json_encode with HTML-safe flags, not addslashes — addslashes does not
-  // escape `</script>` or `<`, so exception text containing those would break
-  // out of the <script> context (an XSS vector).
-  $msg = json_encode($e->getMessage(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE);
-  echo '<script>alert(' . $msg . ');history.back();</script>';
-  exit;
+  form_fail([], 'Sorry, something went wrong. Please try again later or call us.', 500);
 }

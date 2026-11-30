@@ -9,6 +9,16 @@
 # Enable Rewrite Engine
 RewriteEngine On
 
+# ----------------------------------------------
+# Deny every dot-file and dot-folder FIRST (.env, .git, .deploy-manifest, ...)
+# ----------------------------------------------
+# A rewrite rule, not only <FilesMatch>: on some LiteSpeed hosts the
+# FilesMatch "Require all denied" block below did nothing and .env was served.
+# mod_rewrite is honoured by Apache AND LiteSpeed. /.well-known/ stays open
+# for SSL validation (AutoSSL, Let's Encrypt) and security.txt.
+RewriteCond %{REQUEST_URI} !(^|/)\.well-known/ [NC]
+RewriteRule (^|/)\. - [F,L]
+
 # Safe HTTPS redirect (SKIPS local, .test, .local, IPs)
 RewriteCond %{HTTPS} off
 # Respect a TLS-terminating proxy (Cloudflare, load balancer). Without this the
@@ -39,6 +49,12 @@ RewriteCond %{REQUEST_FILENAME} !-d
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME}.php -f
 RewriteRule ^(.+)$ $1.php [L]
+
+# robots.txt and sitemap.xml are generated (they need the absolute site URL).
+# A real robots.txt file in this folder wins over the generated one.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^robots\.txt$ robots.php [L]
+RewriteRule ^sitemap\.xml$ sitemap.php [L]
 
 # ----------------------------------------------
 # GZIP Compression
@@ -116,6 +132,20 @@ RewriteRule ^(.+)$ $1.php [L]
   # Deny browser APIs a landing page never needs, so injected script can't ask.
   Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=(), usb=()"
 
+  # HSTS: HTTPS only (env=HTTPS is set by mod_ssl). No includeSubDomains and no
+  # preload: this page often lives in a subfolder of a client's site, and those
+  # two flags would bind every subdomain of the client's domain.
+  # PHP sends the same header too (config/security.php), for proxies and hosts
+  # where mod_headers is off.
+  Header always set Strict-Transport-Security "max-age=31536000" env=HTTPS
+
+  # Don't advertise the PHP version (expose_php can't be changed from PHP).
+  Header always unset X-Powered-By
+  Header unset X-Powered-By
+
+  # Content-Security-Policy is sent from PHP (config/security.php) in
+  # Report-Only mode by default, built from the tracking IDs in .env.
+
   # REMOVED: X-XSS-Protection "1; mode=block"
   # The XSS Auditor was removed from Chrome 78 and Edge and never existed in
   # Firefox. It also introduced its own issues — it could be abused to
@@ -132,7 +162,7 @@ RewriteRule ^(.+)$ $1.php [L]
 # "Order" is an unrecognised directive and Apache returns 500 on EVERY request
 # in this folder — not a soft failure. Both forms are present so this works on
 # 2.2 and on 2.4 with or without the compat shim.
-<FilesMatch "^(\.env(\..+)?|\.gitignore|\.gitattributes|\.htaccess|\.editorconfig|\.nvmrc|CLAUDE\.md|PROJECT-NOTES.*\.md|package(-lock)?\.json|build\.js)$">
+<FilesMatch "^(\.env(\..+)?|\.gitignore|\.gitattributes|\.htaccess|\.editorconfig|\.nvmrc|\.deploy-manifest|package(-lock)?\.json|composer\.(json|lock)|build\.js)$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -142,8 +172,9 @@ RewriteRule ^(.+)$ $1.php [L]
   </IfModule>
 </FilesMatch>
 
-# Editor / OS swap files
-<FilesMatch "\.(bak|swp|swo|orig|tmp|log)$|~$">
+# Docs, archives, dumps, scripts, logs, editor / OS swap files. Runbooks and
+# READMEs describe internals; a forgotten site.zip or db.sql is a full leak.
+<FilesMatch "\.(md|markdown|zip|tar|gz|tgz|rar|7z|sql|sqlite|db|sh|bat|ps1|yml|yaml|lock|ini|dist|eml|bak|swp|swo|orig|tmp|log)$|~$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -153,8 +184,7 @@ RewriteRule ^(.+)$ $1.php [L]
   </IfModule>
 </FilesMatch>
 
-# Block any access to /.git/ and its contents (dot prefix matters)
-RewriteRule "(^|/)\.git" - [F,L]
+# /.git/ is covered by the dot-file rule at the top of this file.
 
 # ----------------------------------------------
 # Block internal-only directories
@@ -162,6 +192,7 @@ RewriteRule "(^|/)\.git" - [F,L]
 # /data    — shared content variables
 # /config  — config.php, env.php, functions.php
 # /lib     — bundled 3rd-party libraries (PHPMailer, etc.)
+# /storage — rate-limit buckets and local dry-run mail (has its own deny too)
 # /.claude, /claude-config, /docs — AI tooling and specs; describe internals,
 #            never serve traffic. Excluded from the ZIP too, but belt and braces.
 <IfModule mod_rewrite.c>
@@ -171,6 +202,9 @@ RewriteRule "(^|/)\.git" - [F,L]
   RewriteRule ^\.claude/        - [F,L]
   RewriteRule ^claude-config/   - [F,L]
   RewriteRule ^docs/            - [F,L]
+  RewriteRule ^storage/         - [F,L]
+  RewriteRule ^build/           - [F,L]
+  RewriteRule ^node_modules/    - [F,L]
 
   # /partials — these are includes, not pages. Fetching partials/header.php
   # directly executes it WITHOUT config.php, so error_reporting(0) was never

@@ -8,7 +8,7 @@ Read `PROJECT-NOTES.md` before building anything. If it doesn't exist, copy `PRO
 
 ## Stack
 
-PHP (no framework, no Composer) + Tailwind CSS 4 + a Node build script. Apache with `mod_rewrite`. Deployed by uploading a ZIP to cPanel — **often into a subfolder of a client's existing website**, which is why nothing may assume it runs at the domain root.
+PHP 8.1+ (no framework, no Composer) + Tailwind CSS 4 (optional: custom CSS builds too) + a Node build script. Apache or LiteSpeed with `mod_rewrite`. Deployed to cPanel by the GitHub workflow (`.github/workflows/deploy.yml`, changed files only) or by uploading a ZIP — **often into a subfolder of a client's existing website**, which is why nothing may assume it runs at the domain root.
 
 ---
 
@@ -63,10 +63,11 @@ Tailwind 4 `!important` syntax is trailing: `@apply bg-black!`, not `!bg-black`.
 
 ### Forms
 
-`partials/form.php` is the only form handler. Two field names are load-bearing and must never be renamed:
+`partials/lead-form.php` is the form markup and `partials/form.php` the only form handler. These are load-bearing and must never be renamed:
 
 - `name="token"` — reCAPTCHA (populated by JS via `class="recaptchaResponse"`)
 - `name="honeypot"` — bot trap
+- `data-lead-form` on the `<form>` — the attribution script fills its hidden fields and `script.js` sends it with inline errors
 
 Rename either and the form breaks **silently**: the token goes empty so every submission is rejected, or the honeypot stops firing so every bot gets through. See `.claude/skills/form-rewire/SKILL.md` before changing anything about the form.
 
@@ -75,7 +76,9 @@ Rename either and the form breaks **silently**: the token goes empty so every su
 ### Security — non-negotiable
 
 - Values reaching an email header go through `header_safe()`. `strip_tags()` does not remove `\r\n`.
-- Exception text is JSON-encoded into a JS `alert()` with `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT`. Never `addslashes()`.
+- Form errors go back as JSON (JS submit) or a 303 redirect with inline errors (no JS), never `alert()` + `history.back()`. JSON is encoded with `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT`. Never `addslashes()`.
+- Every PHP include starts with the `LP_APP` guard (403 on a direct request). Keep it on new includes.
+- Escape every value that reaches the page with `e()`, config values included.
 - Secrets live in `.env`, never in `config/config.php`. `config.php` is for public values that appear in rendered HTML.
 - `svg_inline()` emits raw markup — only ever inline SVGs you control.
 - Set `ALLOWED_HOSTS` in `.env` for production. Left blank, host-header injection protection is **off**, and `$_SERVER['HTTP_HOST']` flows into canonical URLs, OG tags, and the outgoing email `From:`.
@@ -119,16 +122,17 @@ include(__DIR__ . '/partials/header.php');
 ## Layout of the repo
 
 ```
-index.php  thankyou.php          entry points
-partials/  header, main, footer, form
-config/    config.php, env.php, functions.php, image.php, svg.php
+index.php  thankyou.php          entry points (robots.php, sitemap.php: /robots.txt, /sitemap.xml)
+partials/  header, main, footer, lead-form, jsonld, form
+config/    config.php, env.php, functions.php, image.php, svg.php, security.php,
+           tracking.php, attribution.php, forms.php, rate-limit.php
 data/      global-content.php
 lib/       PHPMailer (bundled, no Composer)
 assets/    css/{source,min,vendor}  js/{source,min,vendor}  images  fonts
 .claude/   agents, skills, commands for AI assistants
 ```
 
-`config/`, `data/`, and `lib/` are blocked from the web by `.htaccess`.
+`config/`, `data/`, `lib/` and `storage/` are blocked from the web by `.htaccess`, and every dot-file by a rewrite rule.
 
 ---
 

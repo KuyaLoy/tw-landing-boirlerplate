@@ -12,12 +12,25 @@
  *      paths/fills via CSS or JS. Safely merges class with any existing
  *      class on the <svg> root, strips XML declarations.
  *
+ *    icon($name, $class, $label)
+ *      One icon from the sprite assets/images/icons.svg (<svg><use>). The
+ *      sprite downloads once and is cached, instead of the same inline
+ *      <svg> markup repeated in the HTML of every page. Add an icon: a
+ *      <symbol id="name" viewBox="..."> in icons.svg.
+ *
  *  Internal helpers (prefixed with _, do not call directly from templates):
  *    _read_svg_cached($path)     — file_get_contents wrapped in static cache
  *    _svg_dimensions($content)   — width/height with viewBox fallback
  *    _svg_inject_class($content, $class) — class merge (no duplicate attrs)
  *    _strip_svg_decl($content)   — drop <?xml...?> and <!DOCTYPE...>
  */
+
+// Include only: a direct request gets 403 (config.php defines LP_APP).
+if (!defined('LP_APP')) {
+    http_response_code(403);
+    exit;
+}
+
 
 
 // ============================================================
@@ -232,4 +245,30 @@ function svg_inline(string $src, string $class = ''): void
     $content = _svg_inject_class($content, $class);
 
     echo $content;
+}
+
+
+/**
+ * One icon from the sprite assets/images/icons.svg.
+ *
+ *   <?php icon('arrow-right', 'h-4 w-4'); ?>
+ *   <?php icon('lock', 'h-6 w-6', 'Secure'); ?>   // with a label: role="img"
+ *
+ * Colour: the symbols stroke with currentColor, so text colour classes apply.
+ * Decorative by default (aria-hidden); pass $label when it carries meaning.
+ */
+function icon(string $name, string $class = '', string $label = ''): void
+{
+    global $basePath, $projectDir;
+    static $ver = null;
+    if ($ver === null) {
+        $file = $projectDir . '/assets/images/icons.svg';
+        $ver  = is_file($file) ? (string) filemtime($file) : '0';
+    }
+    $href  = htmlspecialchars($basePath . 'assets/images/icons.svg?v=' . $ver . '#' . $name, ENT_QUOTES, 'UTF-8');
+    $cls   = $class !== '' ? ' class="' . htmlspecialchars($class, ENT_QUOTES, 'UTF-8') . '"' : '';
+    $a11y  = $label !== ''
+        ? ' role="img" aria-label="' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '"'
+        : ' aria-hidden="true" focusable="false"';
+    echo '<svg' . $cls . $a11y . '><use href="' . $href . '"></use></svg>';
 }

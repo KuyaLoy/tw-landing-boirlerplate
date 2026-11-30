@@ -20,7 +20,16 @@ const jsMinDir = path.join(__dirname, "assets", "js", "min");
 
 // ========== CONFIG ==========
 // JS files to compile (add more as needed)
-const jsFiles = ["script.js"];
+const jsFiles = ["script.js", "attribution.js"];
+
+// Tailwind on/off. Off = plain CSS: style.css keeps its @import of custom.css
+// and the Tailwind-only lines (@import "tailwindcss/...", @source, @theme) are
+// dropped, so a page written in custom CSS builds without converting it.
+// Off for one build:  npm run build -- --no-tailwind   (or TAILWIND=off)
+// Off for good:       set USE_TAILWIND = false here.
+const USE_TAILWIND = true;
+const useTailwind =
+  USE_TAILWIND && !process.argv.includes("--no-tailwind") && process.env.TAILWIND !== "off";
 
 // Main CSS file (Tailwind entry point)
 const mainFile = "style.css";
@@ -87,7 +96,24 @@ function buildMainCSS() {
     }
   });
 
+  if (!useTailwind) {
+    mainContent = stripTailwind(mainContent);
+  }
   return mainContent;
+}
+
+// Remove the Tailwind-only syntax so plain PostCSS + cssnano can build it.
+function stripTailwind(css) {
+  // Only at-rules at the start of a line: "@theme" inside a comment stays.
+  const out = css
+    .replace(/^\s*@import\s+["']tailwindcss[^"']*["'][^;]*;/gm, "")
+    .replace(/^\s*@reference\s+[^;]+;/gm, "")
+    .replace(/^\s*@source\s+[^;]+;/gm, "")
+    .replace(/^\s*@theme[^{;]*\{[^}]*\}/gm, "");
+  if (/^\s*@apply\b/m.test(out)) {
+    console.warn("  ! @apply found with Tailwind off: those rules will not compile. Write plain CSS or turn Tailwind on.");
+  }
+  return out;
 }
 
 async function compileFile(file, isMain = false) {
@@ -99,13 +125,14 @@ async function compileFile(file, isMain = false) {
   }
 
   try {
-    const cssContent = isMain ? buildMainCSS() : fs.readFileSync(sourcePath, "utf8");
+    let cssContent = isMain ? buildMainCSS() : fs.readFileSync(sourcePath, "utf8");
+    if (!isMain && !useTailwind) cssContent = stripTailwind(cssContent);
 
     // Build PostCSS plugins
     const plugins = [];
 
     // Tailwind CSS 4 (handles nesting + autoprefixer internally)
-    if (isMain || separateWithTailwind.includes(file)) {
+    if (useTailwind && (isMain || separateWithTailwind.includes(file))) {
       plugins.push(tailwindcssPostcss());
     }
 
@@ -211,7 +238,7 @@ async function buildAll() {
 // so a bare name like /^docs$/ excludes the whole directory.
 const excludePatterns = [
   // --- VCS / dependencies / previous builds ---
-  /^\.git$/, /^\.github$/, /^\.gitattributes$/, /^node_modules$/, /^build$/,
+  /^\.git$/, /^\.github$/, /^\.gitattributes$/, /^\.gitignore$/, /^node_modules$/, /^build$/,
 
   // --- OS / editor junk ---
   /^\.DS_Store$/, /^Thumbs\.db$/, /^desktop\.ini$/, /^\.vscode$/, /^\.idea$/,
@@ -221,7 +248,13 @@ const excludePatterns = [
   // .env and any local override are excluded, but .env.example MUST ship:
   // the cPanel deploy step is "copy .env.example -> .env and fill it in".
   // (The old /^\.env\./ pattern silently excluded .env.example too.)
-  /^\.env$/, /^\.env\.local$/, /^\.env\..*\.local$/, /^\.env\.production$/,
+  // Every .env file except .env.example (.env, .env.local, .env.staging, ...).
+  /^\.env(?!\.example$)(\..+)?$/,
+  /^\.deploy-manifest$/,
+  // Archives and dumps never ship (a forgotten site.zip or db.sql is a full leak).
+  /\.(zip|tar|gz|tgz|rar|7z|sql|sqlite)$/,
+  // Runtime data: rate-limit buckets, local dry-run mail. Created on the server.
+  /^storage$/,
 
   // --- build inputs: the server runs the compiled min/ output, never the source ---
   /^source$/,              // assets/css/source, assets/js/source
@@ -232,7 +265,7 @@ const excludePatterns = [
   // --- AI tooling + docs: authoring-time only, and they leak internals ---
   /^\.claude$/, /^claude-config$/, /^CLAUDE\.md$/,
   /^PROJECT-NOTES\.md$/, /^PROJECT-NOTES\.template\.md$/,
-  /^docs$/, /^README\.md$/,
+  /^docs$/, /\.md$/,       // every Markdown file: README, CHANGELOG, runbooks
 
   // --- backup folders created by asset-optimisation skills ---
   /^_backup/,
@@ -301,10 +334,41 @@ function createPackage() {
   });
 }
 
+// ========== STAGE (for the GitHub deploy workflow) ==========
+// Copies exactly what the ZIP would hold into a folder, so CI can hash and
+// upload only the files that changed. Same exclude list as the ZIP.
+function createStage(targetDir) {
+  const target = path.resolve(__dirname, targetDir);
+  if (!target.startsWith(path.join(__dirname, "build"))) {
+    throw new Error("--stage must point inside build/ (got " + targetDir + ")");
+  }
+  fs.rmSync(target, { recursive: true, force: true });
+  let count = 0;
+  (function copy(dir) {
+    for (const file of fs.readdirSync(dir)) {
+      const filePath = path.join(dir, file);
+      const relativePath = path.relative(__dirname, filePath);
+      if (shouldExclude(filePath, relativePath)) continue;
+      if (fs.statSync(filePath).isDirectory()) {
+        copy(filePath);
+      } else {
+        const dest = path.join(target, relativePath);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(filePath, dest);
+        count++;
+      }
+    }
+  })(__dirname);
+  console.log(`
+  Staged ${count} file(s) in ${path.relative(__dirname, target)}`);
+}
+
 // ========== CLI ==========
 
 const watchMode = process.argv.includes("--watch");
 const packageMode = process.argv.includes("--package");
+const stageIndex = process.argv.indexOf("--stage");
+const stageDir = stageIndex > -1 ? process.argv[stageIndex + 1] || "build/deploy" : null;
 const noBrowserSync = process.argv.includes("--no-sync");
 
 if (watchMode) {
@@ -526,6 +590,15 @@ if (watchMode) {
       process.exit(1);
     }
     console.log(`${"=".repeat(50)}`);
+
+    if (stageDir) {
+      try {
+        createStage(stageDir);
+      } catch (error) {
+        console.error(`  Stage failed: ${error.message}`);
+        process.exit(1);
+      }
+    }
 
     if (packageMode) {
       try {
