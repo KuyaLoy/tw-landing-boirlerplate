@@ -17,9 +17,19 @@ require_once __DIR__ . '/../config/forms.php';
 require_once __DIR__ . '/../config/attribution.php';
 require_once __DIR__ . '/../config/rate-limit.php';
 
-/** An error the visitor may read (anything else gets a generic message). */
+/**
+ * An error the visitor may read (anything else gets a generic message).
+ * $reason is the machine code sent back with it (see form_back_url()).
+ */
 class FormError extends Exception
 {
+  public $reason;
+
+  public function __construct(string $message, string $reason = 'send_failed')
+  {
+    parent::__construct($message);
+    $this->reason = $reason;
+  }
 }
 
 /**
@@ -218,17 +228,20 @@ function sendViaSmtp(
 
 /**
  * Answer a failed submit: JSON for the JS submit, else keep the errors and the
- * typed values for one request and send the visitor back to the form.
+ * typed values for one request and send the visitor back to the form, with
+ * ?form_error=<code> for a page that can't read the session (static HTML).
+ *
+ * JSON: {"ok": false, "code": "<code>", "message": "...", "errors": {"field": "message"}}
  *
  * @param array<string,string> $errors field name => message
  */
-function form_fail(array $errors, string $message, int $status = 422): void
+function form_fail(array $errors, string $message, int $status = 422, string $code = 'invalid'): void
 {
   if (form_wants_json()) {
     http_response_code($status);
     header('Content-Type: application/json; charset=UTF-8');
     header('Cache-Control: no-store');
-    echo json_encode(['ok' => false, 'message' => $message, 'errors' => (object) $errors],
+    echo json_encode(['ok' => false, 'code' => $code, 'message' => $message, 'errors' => (object) $errors],
       JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE);
     exit;
   }
@@ -237,7 +250,7 @@ function form_fail(array $errors, string $message, int $status = 422): void
     $old[$name] = mb_substr(trim((string) ($_POST[$name] ?? '')), 0, $max);
   }
   form_flash_put($errors + ($message !== '' ? ['_form' => $message] : []), $old);
-  header('Location: ' . form_back_url(), true, 303);
+  header('Location: ' . form_back_url($code, array_keys(array_diff_key($errors, ['_form' => 1]))), true, 303);
   exit;
 }
 
@@ -275,7 +288,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 try {
   // 1) Attempt limit: any POST from this IP (FORM_RATE_ATTEMPTS per window).
   if (rate_limit_hit('form-attempt', $form_rate_attempts, $form_rate_window)) {
-    form_fail([], 'Too many attempts. Please wait a few minutes and try again.', 429);
+    form_fail([], 'Too many attempts. Please wait a few minutes and try again.', 429, 'rate_limited');
   }
 
   // 2) Honeypot. A bot gets the normal success answer and no email, so it
@@ -321,37 +334,37 @@ try {
   if ($recaptcha_server_secret === '') {
     if (!$isLocalDev) {
       error_log('RECAPTCHA_SECRET_KEY is not set in .env: every submission is refused on a live host.');
-      throw new FormError('This form is not configured yet. Please contact us by phone or email.');
+      throw new FormError('This form is not configured yet. Please contact us by phone or email.', 'not_configured');
     }
     error_log('Form: reCAPTCHA skipped (local host, no RECAPTCHA_SECRET_KEY).');
   } else {
     $token = (string) ($_POST['token'] ?? '');
     if ($token === '') {
-      throw new FormError('Could not verify the form. Please try again.');
+      throw new FormError('Could not verify the form. Please try again.', 'verify_failed');
     }
     $verify = verify_recaptcha($recaptcha_server_secret, $token);
     if ($verify === false) {
       // "No way to reach Google" vs "Google said no": an actionable log line.
       error_log('reCAPTCHA transport failed: no cURL and allow_url_fopen is off, or the request timed out.');
-      throw new FormError('Could not verify the form right now. Please try again in a moment.');
+      throw new FormError('Could not verify the form right now. Please try again in a moment.', 'verify_failed');
     }
     $recap = json_decode($verify);
     if (!$recap || empty($recap->success) || $recap->success !== true) {
-      throw new FormError('Could not verify the form. Please try again.');
+      throw new FormError('Could not verify the form. Please try again.', 'verify_failed');
     }
     // score is only present on v3 responses: a missing score means v2 keys.
     if (!isset($recap->score)) {
       error_log('reCAPTCHA response has no score: v2 keys configured? v3 keys are required.');
-      throw new FormError('This form is not configured correctly. Please contact us by phone or email.');
+      throw new FormError('This form is not configured correctly. Please contact us by phone or email.', 'not_configured');
     }
     if ($recap->score < 0.5) {
-      throw new FormError('Could not verify the form. Please try again.');
+      throw new FormError('Could not verify the form. Please try again.', 'verify_failed');
     }
   }
 
   // 6) Send limit: submissions that would email someone (FORM_RATE_LIMIT).
   if (rate_limit_hit('form-send', $form_rate_sends, $form_rate_window)) {
-    form_fail([], 'Too many enquiries from this connection. Please wait a few minutes or call us.', 429);
+    form_fail([], 'Too many enquiries from this connection. Please wait a few minutes or call us.', 429, 'rate_limited');
   }
 
   // 7) Build email
@@ -361,7 +374,7 @@ try {
   }
   if ($to === '') {
     error_log('FORM_ADMIN_EMAIL is not set in .env: form submission had nowhere to go.');
-    throw new FormError('This form is not configured yet. Please contact us by phone or email.');
+    throw new FormError('This form is not configured yet. Please contact us by phone or email.', 'not_configured');
   }
   $subject  = str_replace('{name}', $full_name, $email_subject);
   $year     = date('Y');
@@ -586,8 +599,8 @@ HTML;
   // also produce a message instead of a blank 500.
 } catch (FormError $e) {
   error_log('Form submission refused: ' . $e->getMessage());
-  form_fail([], $e->getMessage(), 400);
+  form_fail([], $e->getMessage(), 400, $e->reason);
 } catch (Throwable $e) {
   error_log('Form submission failed: ' . $e->getMessage());
-  form_fail([], 'Sorry, something went wrong. Please try again later or call us.', 500);
+  form_fail([], 'Sorry, something went wrong. Please try again later or call us.', 500, 'server_error');
 }

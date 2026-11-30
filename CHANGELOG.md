@@ -26,6 +26,8 @@ First tagged version. Every new page now starts secure, tracked, SEO-ready and q
 - Inline form errors instead of `alert()` + `history.back()`: JSON for the JS submit, a 303 back to the form with
   the errors and typed values without JS. Every field is checked at once, before reCAPTCHA (no burned tokens).
 - A filled honeypot gets the normal success answer and no email.
+- Error redirects carry `?form_error=<code>&form_fields=...` (and JSON a `code`), so a static or Next.js page
+  posting to `partials/form.php` can show the errors.
 - Local test mode: `MAIL_DRY_RUN=1` writes emails to `storage/mail/`; an empty reCAPTCHA secret skips the captcha on
   local hosts only.
 - Mail unchanged: `mail()` by default, PHPMailer SMTP when `SMTP_HOST` is set.

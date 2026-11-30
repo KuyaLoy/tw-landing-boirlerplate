@@ -83,18 +83,38 @@ function form_flash_take(): array
 /**
  * Where to send the visitor back to: the form page (Referer) when it is on this
  * host, else the site root. Always with #lead-form so the errors are in view.
+ *
+ * The query also carries the error, for a form page that can't read the PHP
+ * session (a static HTML or Next.js export posting here):
+ *   ?form_error=<code>&form_fields=<name,name>#lead-form
+ * Codes: invalid (form_fields lists the fields), rate_limited, verify_failed,
+ * not_configured, send_failed, server_error. A PHP page ignores them and shows
+ * the kept messages instead (partials/lead-form.php).
+ *
+ * @param string[] $fields field names with an error
  */
-function form_back_url(): string
+function form_back_url(string $code = '', array $fields = []): string
 {
     global $basePath, $host;
-    $ref   = (string) ($_SERVER['HTTP_REFERER'] ?? '');
-    $parts = parse_url($ref);
+    $path  = $basePath;
+    $query = [];
+    $parts = parse_url((string) ($_SERVER['HTTP_REFERER'] ?? ''));
     if (is_array($parts) && !empty($parts['host'])
         && strtolower($parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')) === strtolower((string) $host)) {
-        $path = ($parts['path'] ?? $basePath) . (isset($parts['query']) ? '?' . $parts['query'] : '');
-        return preg_replace('/[\r\n]/', '', $path) . '#lead-form';
+        $path = $parts['path'] ?? $basePath;
+        parse_str($parts['query'] ?? '', $query);
     }
-    return $basePath . '#lead-form';
+    // Drop the previous attempt's codes so they never pile up.
+    unset($query['form_error'], $query['form_fields']);
+    if ($code !== '') {
+        $query['form_error'] = $code;
+        $names = array_filter($fields, function ($f) { return preg_match('/^[a-z_]{1,40}$/', (string) $f); });
+        if ($names) {
+            $query['form_fields'] = implode(',', $names);
+        }
+    }
+    $qs = http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    return preg_replace('/[\r\n]/', '', $path . ($qs !== '' ? '?' . $qs : '')) . '#lead-form';
 }
 
 /** An escaped value for the form, from the kept values. */
