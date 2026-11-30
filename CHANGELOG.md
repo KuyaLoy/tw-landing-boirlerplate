@@ -3,6 +3,24 @@
 Versions are git tags (`v2.1.0`). Each new landing page starts from the latest tag. Sites already built from an older
 version are not changed by a new one: port a fix by hand when a site needs it.
 
+## v2.2.0 (2026-12-01)
+
+The deploy the team uses: GitHub to cPanel over FTPS, with the `.env` uploaded by hand.
+
+### Deploy
+- `DEPLOY_PROTOCOL` defaults to `ftps` (FTP over TLS, port 21, verified certificate); `sftp` with a pinned host key
+  stays an option; plain FTP is still refused.
+- `DEPLOY_PATH` may be `.`: a cPanel FTP account whose own folder is the site folder.
+- The `.env` is never uploaded or removed: besides the package gate, the upload and removal lists drop any `.env*`
+  path (except `.env.example`), even when the server's `.deploy-manifest` names one.
+- README "How to Deploy": the FTP account set-up first, the `.env` uploaded once by hand and checked (403 or 404 on
+  live), SFTP as the alternative.
+
+### Tests
+- `npm test` (`tests/deploy.test.mjs`, Node's test runner): FTPS is the default, only ftps and sftp are accepted,
+  the env guard drops every `.env` from both lists, and the staged upload holds no `.env` with a local one present.
+  `tests/` never ships.
+
 ## v2.1.0 (2026-11-30)
 
 First tagged version. Every new page now starts secure, tracked, SEO-ready and quick to deploy without hand fixes.

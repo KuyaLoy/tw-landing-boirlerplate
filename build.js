@@ -266,6 +266,7 @@ const excludePatterns = [
   /^\.claude$/, /^claude-config$/, /^CLAUDE\.md$/,
   /^PROJECT-NOTES\.md$/, /^PROJECT-NOTES\.template\.md$/,
   /^docs$/, /\.md$/,       // every Markdown file: README, CHANGELOG, runbooks
+  /^tests$/,               // the boilerplate's own tests (npm test)
 
   // --- backup folders created by asset-optimisation skills ---
   /^_backup/,

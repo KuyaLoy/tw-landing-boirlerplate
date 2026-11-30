@@ -51,6 +51,7 @@ If no vhost is found, the build still works — but your URL bar will show `http
 ```bash
 npm run build            # Compile only (no ZIP)
 npm run package          # Compile + create ZIP in build/
+npm test                 # The deploy's checks (FTPS default, no .env in the upload)
 ```
 
 The ZIP in `build/` is ready to upload. No Node.js needed on the server.
@@ -80,31 +81,32 @@ Two ways, same result. Both leave `.env` out (create it on the server once) and 
 
 ### A. From GitHub (recommended): upload only what changed
 
-`.github/workflows/deploy.yml` builds the site on GitHub, checks the package, and uploads over **SFTP with a pinned host key** (FTPS with a verified certificate as the fallback). It is **off** until you turn it on, so the boilerplate repo itself never deploys.
+`.github/workflows/deploy.yml` builds the site on GitHub, checks the package, and uploads over **FTPS** (FTP over TLS, port 21, with a verified certificate) by default, or **SFTP with a pinned host key**. It is **off** until you turn it on, so the boilerplate repo itself never deploys. Plain FTP is refused (it sends the password in clear): if the host has no TLS on FTP, use SFTP.
 
-**Why it is fast:** the server keeps `.deploy-manifest`, a list of every deployed file and its SHA-256 hash (the dot-file rule in `.htaccess` keeps it private). Each run hashes the new build, compares, and uploads **only new or changed files**, then removes files that are gone from the build. A fresh checkout makes every file look new by date, which is why a timestamp mirror re-uploads everything (the 30 to 60 minute deploys); hashes don't have that problem. Files the server made itself (`.env`, generated AVIF/WebP, `storage/`) are never in the list, so they are never touched. The first run uploads everything once.
+**Why it is fast:** the server keeps `.deploy-manifest`, a list of every deployed file and its SHA-256 hash (the dot-file rule in `.htaccess` keeps it private). Each run hashes the new build, compares, and uploads **only new or changed files**, then removes files that are gone from the build. A fresh checkout makes every file look new by date, which is why a timestamp mirror re-uploads everything (the 30 to 60 minute deploys); hashes don't have that problem. Files the server made itself (generated AVIF/WebP, `storage/`) are never in the list, so they are never touched. The first run uploads everything once.
+
+**The `.env` is uploaded by hand, once.** The workflow never uploads or removes a `.env` (the package gate refuses one, and the upload and removal lists drop any `.env*` path except `.env.example`, even if the server's list names one).
 
 One-time setup, per project:
 
-1. **cPanel → SSH Access**: add a key pair (or use the cPanel password), authorise the key. Note the SSH port (cPanel hosts often use one other than 22).
-2. **Pin the host key**: on your machine run `ssh-keyscan -p <port> <host>` and compare the fingerprint with the one cPanel or the host shows. The matching line is the `DEPLOY_HOST_KEY` secret.
+1. **cPanel → FTP Accounts**: create an account for this site, its directory the site folder (for example `public_html` or `public_html/landing`). Note the FTP server name cPanel shows (Configure FTP Client): the certificate must match it, so a certificate error means using that server name as `DEPLOY_HOST`.
+2. **Upload `.env`** into the site folder once (File Manager, or an FTP client with "explicit FTP over TLS"), filled in from `.env.example` (step 4 of the ZIP route below). After the first deploy, `https://<site>/.env` must answer 403 or 404.
 3. **GitHub → Settings → Environments → New environment `production`** (add a required reviewer if deploys need an OK), then **Secrets and variables → Actions**:
 
    | Kind | Name | Value |
    |---|---|---|
    | Variable | `DEPLOY_ENABLED` | `true` |
-   | Variable | `DEPLOY_PATH` | `public_html` or `public_html/landing` (no trailing `/`) |
-   | Variable | `DEPLOY_PROTOCOL` | `sftp` (default) or `ftps` |
-   | Variable | `DEPLOY_PORT` | the SSH port (sftp) or `21` (ftps) |
-   | Secret | `DEPLOY_HOST` | the server hostname |
-   | Secret | `DEPLOY_USER` | the cPanel user |
-   | Secret | `DEPLOY_SSH_KEY` | the private key (sftp), or `DEPLOY_PASSWORD` instead |
-   | Secret | `DEPLOY_HOST_KEY` | the `ssh-keyscan` line from step 2 (sftp, required) |
+   | Variable | `DEPLOY_PATH` | `.` when the FTP account's own folder is the site folder, else the folder from the account's root, e.g. `public_html/landing` (no trailing `/`) |
+   | Variable | `DEPLOY_PROTOCOL` | `ftps` (default) or `sftp` |
+   | Variable | `DEPLOY_PORT` | `21` (ftps) or the SSH port (sftp) |
+   | Secret | `DEPLOY_HOST` | the FTP server name (step 1) |
+   | Secret | `DEPLOY_USER` | the FTP account (`name@domain`) |
+   | Secret | `DEPLOY_PASSWORD` | the FTP account's password |
 
-4. **Create `.env` on the server** once (step 4 of the ZIP route below).
-5. Push to `main`. A push that only changes Markdown, `docs/` or `.claude/` does not deploy. **Actions → Deploy to cPanel → Run workflow** deploys by hand; tick **full** to re-upload everything.
+   **SFTP instead:** cPanel → SSH Access: add a key pair and authorise it (note the SSH port; cPanel hosts often use one other than 22). Run `ssh-keyscan -p <port> <host>` and compare the fingerprint with the one cPanel or the host shows; the matching line is the `DEPLOY_HOST_KEY` secret (required). `DEPLOY_USER` is then the cPanel user, `DEPLOY_SSH_KEY` the private key (or `DEPLOY_PASSWORD`), and `DEPLOY_PATH` the folder from the home directory.
+4. Push to `main`. A push that only changes Markdown, `docs/` or `.claude/` does not deploy. **Actions → Deploy to cPanel → Run workflow** deploys by hand; tick **full** to re-upload everything.
 
-Each run's summary lists the files it uploaded and removed. The package gate fails the run if a `.env`, Markdown file, archive, source map, `source/`, `storage/`, `.git` or `node_modules` would ship, or if a file name has characters other than letters, digits and `. _ - / @ +`; `php -l` runs on every PHP file before anything is uploaded. Plain FTP is refused (it sends the password in clear).
+Each run's summary lists the files it uploaded and removed. The package gate fails the run if a `.env`, Markdown file, archive, source map, `source/`, `storage/`, `.git` or `node_modules` would ship, or if a file name has characters other than letters, digits and `. _ - / @ +`; `php -l` runs on every PHP file before anything is uploaded. `npm test` checks these promises (FTPS default, plain FTP refused, no `.env` in the upload).
 
 ### B. ZIP upload in cPanel File Manager
 
@@ -316,7 +318,8 @@ project/
 ├── thankyou.php             ← Thank you page after form submit (noindex, generate_lead)
 ├── robots.php / sitemap.php ← Served as /robots.txt and /sitemap.xml
 ├── ogimage.png              ← Social-share image (1200x630)
-├── .github/workflows/       ← deploy.yml: GitHub → cPanel, changed files only
+├── .github/workflows/       ← deploy.yml: GitHub → cPanel over FTPS (or SFTP), changed files only
+├── tests/                   ← npm test: the deploy's checks (never ships)
 │
 ├── partials/                ← PHP page sections
 │   ├── header.php           ← <head> tag, meta, inline critical CSS
