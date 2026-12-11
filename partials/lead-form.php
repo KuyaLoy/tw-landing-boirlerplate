@@ -8,8 +8,10 @@ if (!defined('LP_APP')) { http_response_code(403); exit; } // include only
  *
  * Load-bearing, never rename: name="token" (reCAPTCHA, filled by JS through
  * class="recaptchaResponse"), name="honeypot" (bot trap), data-lead-form (the
- * attribution script fills its hidden fields; script.js sends it with fetch
- * and shows errors inline). The field names match partials/form.php.
+ * attribution script adds its one hidden field, "attribution"; script.js sends
+ * the form with fetch and shows errors inline), name="form_name" (the lead
+ * email's "Sent from" line; keep it equal to data-form-name). The field names
+ * match partials/form.php.
  *
  * Styling: Tailwind utilities below, plus BEM hooks (lead-form__*) for a
  * custom-CSS project; restyle either way. Errors print here after a
@@ -57,6 +59,7 @@ $formFields  = [
     <input id="lf-honeypot" type="text" name="honeypot" tabindex="-1" autocomplete="off" value="">
   </div>
   <input type="hidden" name="token" class="recaptchaResponse" value="">
+  <input type="hidden" name="form_name" value="Lead form">
 
   <button type="submit" class="lead-form__submit inline-flex w-full items-center justify-center rounded-lg bg-primary px-6 py-3 font-semibold text-white transition hover:opacity-90 disabled:opacity-60">
     Send enquiry

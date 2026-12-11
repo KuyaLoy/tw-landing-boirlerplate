@@ -3,6 +3,47 @@
 Versions are git tags (`v2.1.0`). Each new landing page starts from the latest tag. Sites already built from an older
 version are not changed by a new one: port a fix by hand when a site needs it.
 
+## v2.3.0 (2026-12-11)
+
+The company's attribution standard in the lead email, and an auto-reply to the visitor on every send. Ported from the
+convert-to-wordpress kit (0.16.0): same contract, rules and format.
+
+### Leads
+- One hidden field, `attribution` (JSON), replaces the old hidden fields. The browser keeps the first visit, the
+  latest campaign visit (each expires `ATTRIBUTION_DAYS` from its own time, so a recent paid visit survives an old
+  first one) and the journey: visits (new after 30 minutes idle), engaged time (visible and active only), pages and
+  the last 20 page names (title minus the site name, or `page_names`), device, clicks, earlier enquiries. A reload is
+  not a new page; the site's own host (www or not) and `referral_exclusions` are never a referrer. Old stored visits
+  carry over once.
+- Server (`config/attribution.php`): allow-list, caps, personal values out of addresses, a forged plain field never
+  wins, no-JS fallback from the Referer. The standard's nine channel rules with the ad platform from the click id
+  (gclid, gbraid, wbraid = Google Ads; msclkid = Microsoft Ads; fbclid = Meta; ttclid = TikTok Ads; li_fat_id =
+  LinkedIn Ads), and the intent score (doc weights; HOT LEAD 40+, WARM LEAD 20-39, NEW LEAD under 20). Settings live
+  once in `$attribution_settings` (config.php); the browser gets the same values.
+- Lead email (`config/lead-email.php`): the intent line first, the form's rows, then "Where this lead came from"
+  and "What they did" in the doc's format, each row only with a value; the landing page is a link only on the
+  site's own host. Title rows in `$email_brand_colour` (config.php, was a hard-coded `#1a1a1a` in form.php). The
+  plain-text part ends with the lead record: the standard's eleven names, then lead_channel, lead_platform,
+  intent_score, visits, engaged_seconds, pages_viewed, page_path, device, previous_enquiries, formula-guarded.
+- New auto-reply (`config/autoreply.php`): logo on top, "Hi <name>," (40 characters, never in the subject), the
+  client's phone and email, rating + reviews link, up to 4 service links, up to 2 next-step links (each block hidden
+  when empty), the agency badge at the bottom (also in the lead email's footer; set `EMAIL_LOGO_URL` and
+  `EMAIL_BADGE_URL` per project: the repo ships no PNGs). Reply-To the client's inbox; a failure is logged, never shown.
+  `AUTOREPLY=0` turns it off. New `.env` keys: `AUTOREPLY`, `EMAIL_LOGO_URL`, `EMAIL_BADGE_URL`.
+- `partials/lead-form.php` posts `form_name` (the "Sent from" line). Both emails share one send function
+  (dry run, SMTP or `mail()`); the dry run writes both.
+
+### Tracking
+- `generate_lead` adds `lead_channel` and `intent_score`, worked out with the server's rules and weights.
+
+### Tests
+- `tests/attribution.test.mjs`: the nine channel rules, the intent score and labels, the sections' row order and
+  hide rules, the landing link, forged fields, the CSV guard, the auto-reply, a dry run writing both emails, and the
+  browser script in a fake browser agreeing with the server. Needs the `php` CLI.
+
+### Upgrading
+- README "Upgrading a page built on v2.2.0 or older": the files to copy together and the new `.env` keys.
+
 ## v2.2.0 (2026-12-01)
 
 The deploy the team uses: GitHub to cPanel over FTPS, with the `.env` uploaded by hand.

@@ -4,7 +4,8 @@
  * real page; .htaccess lets it through).
  *
  * Order: method, attempt limit, honeypot, field checks (all at once, so the
- * visitor sees every error together), reCAPTCHA, send limit, email, send.
+ * visitor sees every error together), reCAPTCHA, send limit, lead email,
+ * auto-reply to the visitor (config/autoreply.php; its failure is only logged).
  * Field checks run BEFORE reCAPTCHA: a token is single-use, so a typo no
  * longer burns it.
  *
@@ -15,6 +16,8 @@
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/forms.php';
 require_once __DIR__ . '/../config/attribution.php';
+require_once __DIR__ . '/../config/lead-email.php';
+require_once __DIR__ . '/../config/autoreply.php';
 require_once __DIR__ . '/../config/rate-limit.php';
 
 /**
@@ -118,11 +121,15 @@ function qp_encode(string $s): string
  * Build the plain-text alternative from the field data (not strip_tags() on
  * the HTML, so a redesign of the HTML can never degrade the text part).
  *
- * @param array<int, array{0:string,1:string}> $attribution [label, value] rows
+ * The intent line comes first, then the form's rows, the two attribution
+ * sections and, last, the lead record (the standard's eleven names and the
+ * columns after them, CSV-safe) for a CRM or spreadsheet that reads the email.
+ *
+ * @param array<string, string> $record attribution_record()
  */
-function build_plain_text(array $fields, string $siteName, string $replyNotice = '', array $attribution = []): string
+function build_plain_text(array $fields, string $siteName, string $replyNotice, string $header, string $sections, array $record): string
 {
-  $out = "New enquiry\n" . str_repeat('=', 40) . "\n\n";
+  $out = $header . "\n" . str_repeat('=', 40) . "\n\n";
   if ($replyNotice !== '') {
     $out .= $replyNotice . "\n\n";
   }
@@ -133,14 +140,13 @@ function build_plain_text(array $fields, string $siteName, string $replyNotice =
   foreach ($fields as $label => $value) {
     $out .= str_pad($label . ':', $width + 2) . $value . "\n";
   }
-  if ($attribution) {
-    $out .= "\nLead Attribution\n" . str_repeat('-', 40) . "\n";
-    foreach ($attribution as $row) {
-      $out .= $row[0] . ': ' . $row[1] . "\n";
-    }
-  }
+  $out .= "\n" . $sections . "\n";
   $out .= "\nPlease follow up with this prospect at your earliest convenience.\n\n";
   $out .= "--\n" . $siteName . "\n";
+  $out .= "\nLead record\n" . str_repeat('-', 40) . "\n";
+  foreach ($record as $name => $value) {
+    $out .= $name . ': ' . $value . "\n";
+  }
   return $out;
 }
 
@@ -278,6 +284,66 @@ function write_dry_run_mail(string $to, string $subject, string $headers, string
   return $ok;
 }
 
+/**
+ * Send one email, multipart text + HTML, by the transport .env picks: dry run
+ * (local only, storage/mail/) | SMTP (SMTP_HOST set) | mail() (default).
+ * Every header value goes through header_safe() (no header injection).
+ *
+ * @param array{to:string, subject:string, html:string, text:string, reply_to?:string, reply_name?:string,
+ *              cc?:string, bcc?:string} $m
+ */
+function send_mail(array $m): bool
+{
+  global $mail_dry_run, $no_reply_email, $emailDomain, $site;
+
+  $to        = header_safe($m['to']);
+  $subject   = header_safe($m['subject']);
+  $siteName  = header_safe($site);
+  $replyTo   = header_safe($m['reply_to'] ?? '');
+  $replyName = header_safe($m['reply_name'] ?? '');
+  $cc        = header_safe($m['cc'] ?? '');
+  $bcc       = header_safe($m['bcc'] ?? '');
+  // X-Mailer is deliberately NOT set (it identifies the mailer to spam filters).
+  $messageId = '<' . bin2hex(random_bytes(16)) . '@' . $emailDomain . '>';
+
+  if (!$mail_dry_run && env('SMTP_HOST', '') !== '') {
+    // PHPMailer builds its own multipart message from Body + AltBody.
+    return sendViaSmtp($to, $subject, $m['html'], $m['text'], $no_reply_email, $siteName, $replyTo, $replyName,
+      $cc, $bcc, $messageId);
+  }
+
+  $boundary = 'bnd_' . bin2hex(random_bytes(12));
+  $headers  = "MIME-Version: 1.0\r\n";
+  $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
+  $headers .= "From: {$siteName} <{$no_reply_email}>\r\n";
+  if ($replyTo !== '') {
+    $headers .= "Reply-To: " . ($replyName !== '' ? "{$replyName} " : '') . "<{$replyTo}>\r\n";
+  }
+  $headers .= "Return-Path: <{$no_reply_email}>\r\n";
+  $headers .= "Message-ID: {$messageId}\r\n";
+  $headers .= "Date: " . date('r') . "\r\n";
+  if ($cc !== '')  $headers .= "Cc: {$cc}\r\n";
+  if ($bcc !== '') $headers .= "Bcc: {$bcc}\r\n";
+
+  // multipart/alternative: text first, HTML last (clients show the last part
+  // they understand). quoted-printable, not 8bit.
+  $body  = "--{$boundary}\r\n";
+  $body .= "Content-Type: text/plain; charset=UTF-8\r\n";
+  $body .= "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
+  $body .= qp_encode($m['text']) . "\r\n";
+  $body .= "--{$boundary}\r\n";
+  $body .= "Content-Type: text/html; charset=UTF-8\r\n";
+  $body .= "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
+  $body .= qp_encode($m['html']) . "\r\n";
+  $body .= "--{$boundary}--\r\n";
+
+  if ($mail_dry_run) {
+    return write_dry_run_mail($to, $subject, $headers, $body);
+  }
+  // -f sets the envelope sender so SPF on $emailDomain can align.
+  return mail($to, $subject, $body, $headers, "-f {$no_reply_email}");
+}
+
 // Only allow POST
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
   http_response_code(405);
@@ -378,8 +444,8 @@ try {
   }
   $subject  = str_replace('{name}', $full_name, $email_subject);
   $year     = date('Y');
-  $logoUrl  = $baseUrl . 'assets/images/logo.png';
   $siteName = $site;
+  $brand    = $email_brand_colour;
 
   // ---- Smart Reply-To (see is_freemail()) ----
   $leadIsFreemail = is_freemail($email_address);
@@ -392,8 +458,12 @@ try {
   };
   $email_address_e = $e($email_address);
   $siteName_e      = $e($siteName);
+  $brand_e         = $e($brand);
+  $baseUrl_e       = $e($baseUrl);
+  $logoUrl_e       = $e($email_logo_url);
 
   // Ordered field list: drives BOTH the HTML table and the plain-text part.
+  // No "Page" or "Received" row: the "Sent from" line says both.
   $fields = [
     'Full Name'      => $full_name,
     'Email Address'  => $email_address,
@@ -403,18 +473,26 @@ try {
     $fields['Notes'] = $notes;
   }
 
-  // Where the lead came from: the company's 11 attribution rows (+ extras).
-  $attribution = attribution_rows($_POST);
+  // Where the lead came from and what the visitor did (config/attribution.php,
+  // config/lead-email.php): the intent line, the two sections, the lead record.
+  $lead     = attribution_posted($_POST);
+  $formName = mb_substr(attribution_text((string) ($_POST['form_name'] ?? '')), 0, 60, 'UTF-8');
+  $lines    = attribution_lines(attribution_clean($lead), attribution_form_page(), $formName, $brand);
+  $header   = attribution_header((int) ($lead['intent_score'] ?? 0));
+  $header_e = $e($header);
+  $sectionsHtml = attribution_sections($lines, true, $brand);
 
   // ------------------------------------------------------------------
   //  HTML part: house style. Per project, change only:
-  //    $emailHeaderBg / $emailFooterBg  (from critical.css --brand-*)
-  //    the logo, and the copy strings.
+  //    $email_brand_colour (config.php, from critical.css --brand-*), the
+  //    logo ($email_logo_url) and the copy strings.
   //  CSS custom properties do NOT work in email clients: literal hex only.
   // ------------------------------------------------------------------
-  $emailHeaderBg   = '#1a1a1a';   // dark bar behind the logo + attribution title
   $emailFooterBg   = '#f9f9f9';
   $emailFooterText = '#777777';
+  // The agency badge in the footer, as in the auto-reply ($autoreply['badge']).
+  $badgeHtml = autoreply_badge((array) ($autoreply['badge'] ?? []), true);
+  $badgeHtml = $badgeHtml !== '' ? '<div style="margin:0 0 12px;">' . $badgeHtml . '</div>' : '';
 
   $rowsHtml = '';
   foreach ($fields as $label => $value) {
@@ -427,23 +505,13 @@ try {
       . '</tr>';
   }
 
-  $cell = 'border:1px solid #dddddd; text-align:left; padding:8px 10px; vertical-align:top;';
-  $attributionHtml = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
-    . ' style="border-collapse:collapse; font-size:13px; line-height:1.4; margin-top:16px;">'
-    . '<tr><td colspan="2" style="' . $cell . ' background-color:' . $emailHeaderBg . '; border-color:' . $emailHeaderBg . '; color:#ffffff;"><b>Lead Attribution</b></td></tr>';
-  foreach ($attribution as $row) {
-    $attributionHtml .= '<tr><td width="38%" style="' . $cell . ' background-color:#fafafa; font-weight:bold;">' . $e($row[0])
-      . '</td><td style="' . $cell . ' word-break:break-all;">' . $e($row[1]) . '</td></tr>';
-  }
-  $attributionHtml .= '</table>';
-
   // Freemail leads get the address as a prominent body line instead of a
   // Reply-To header (see is_freemail()).
   $replyNoticeHtml = '';
   if ($leadIsFreemail) {
     $replyNoticeHtml =
       '<p style="margin:0 0 18px 0; padding:12px 14px; background-color:#f0f7ff;'
-      . ' border-left:4px solid ' . $emailHeaderBg . '; font-size:15px; line-height:1.5;">'
+      . ' border-left:4px solid ' . $brand_e . '; font-size:15px; line-height:1.5;">'
       . '<strong>Reply to this lead:</strong> '
       . '<a href="mailto:' . $email_address_e . '" style="color:#1a56db; text-decoration:underline;">'
       . $email_address_e . '</a></p>';
@@ -470,9 +538,9 @@ try {
             style="background-color:#ffffff; border-collapse:collapse; font-family:Arial,Helvetica,sans-serif; color:#333333; margin:0 auto;">
 
             <tr>
-              <td align="center" style="padding:20px; background-color:{$emailHeaderBg};">
-                <a href="{$baseUrl}" target="_blank" style="text-decoration:none;">
-                  <img src="{$logoUrl}"
+              <td align="center" style="padding:20px; background-color:{$brand_e};">
+                <a href="{$baseUrl_e}" target="_blank" style="text-decoration:none;">
+                  <img src="{$logoUrl_e}"
                        alt="{$siteName_e}"
                        width="175" height="60"
                        style="display:block; border:0; outline:none; text-decoration:none; color:#ffffff; font-size:16px; font-weight:bold;">
@@ -482,6 +550,7 @@ try {
 
             <tr>
               <td style="padding:20px;">
+                <p style="margin:0 0 20px 0; padding:10px; border-left:4px solid {$brand_e}; background-color:#fafafa; font-size:16px; line-height:1.4; font-weight:bold;">{$header_e}</p>
                 {$replyNoticeHtml}
                 <p style="margin:0 0 15px 0; font-size:16px; line-height:1.5;"><strong>Dear Team,</strong></p>
                 <p style="margin:0 0 20px 0; font-size:14px; line-height:1.5;">
@@ -496,7 +565,7 @@ try {
                   style="border-collapse:collapse; font-size:14px;">
                   {$rowsHtml}
                 </table>
-                {$attributionHtml}
+                {$sectionsHtml}
               </td>
             </tr>
 
@@ -516,7 +585,7 @@ try {
             <tr>
               <td align="center"
                 style="padding:20px; background-color:{$emailFooterBg}; font-size:12px; color:{$emailFooterText};">
-                &copy; {$year} {$siteName_e}. All rights reserved.
+                {$badgeHtml}&copy; {$year} {$siteName_e}. All rights reserved.
               </td>
             </tr>
 
@@ -529,70 +598,56 @@ try {
 HTML;
 
   // Plain-text part: authored from $fields, NOT strip_tags() on the HTML.
-  $text = build_plain_text($fields, $siteName, $replyNoticeTxt, $attribution);
+  $text = build_plain_text($fields, $siteName, $replyNoticeTxt, $header, attribution_sections($lines, false, $brand),
+    attribution_record($lead));
 
-  // ------------------------------------------------------------------
-  //  8) Headers: identical for both transports
-  // ------------------------------------------------------------------
-  // X-Mailer is deliberately NOT set (it identifies the mailer to spam filters).
-  $messageId = '<' . bin2hex(random_bytes(16)) . '@' . $emailDomain . '>';
-  $boundary  = 'bnd_' . bin2hex(random_bytes(12));
-
-  // header_safe() strips CR/LF and other control chars: no header injection.
-  $full_name_h = header_safe($full_name);
-  $siteName_h  = header_safe($siteName);
-  $subject_h   = header_safe($subject);
-
-  $headers  = "MIME-Version: 1.0\r\n";
-  $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
-  $headers .= "From: {$siteName_h} <{$no_reply_email}>\r\n";
-  // Reply-To only for business-domain leads (FREEMAIL_FORGED_REPLYTO).
-  if (!$leadIsFreemail) {
-    $headers .= "Reply-To: {$full_name_h} <{$email_address}>\r\n";
-  }
-  $headers .= "Return-Path: <{$no_reply_email}>\r\n";
-  $headers .= "Message-ID: {$messageId}\r\n";
-  $headers .= "Date: " . date('r') . "\r\n";
-  if (!empty($cc_email))  $headers .= "Cc: {$cc_email}\r\n";
-  if (!empty($bcc_email)) $headers .= "Bcc: {$bcc_email}\r\n";
-
-  // multipart/alternative: text first, HTML last (clients show the last part
-  // they understand). quoted-printable, not 8bit.
-  $body  = "--{$boundary}\r\n";
-  $body .= "Content-Type: text/plain; charset=UTF-8\r\n";
-  $body .= "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
-  $body .= qp_encode($text) . "\r\n";
-  $body .= "--{$boundary}\r\n";
-  $body .= "Content-Type: text/html; charset=UTF-8\r\n";
-  $body .= "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
-  $body .= qp_encode($html) . "\r\n";
-  $body .= "--{$boundary}--\r\n";
-
-  // 9) Transport: dry run (local only) | SMTP (SMTP_HOST set) | mail() (default)
-  $smtpHost = env('SMTP_HOST', '');
-  $sent = false;
-
-  if ($mail_dry_run) {
-    $sent = write_dry_run_mail($to, $subject_h, $headers, $body);
-  } elseif ($smtpHost !== '') {
-    // PHPMailer builds its own multipart message from Body + AltBody.
-    // Reply-To only for business-domain leads, matching the mail() path.
-    $sent = sendViaSmtp(
-      $to, $subject_h, $html, $text,
-      $no_reply_email, $siteName_h,
-      $leadIsFreemail ? '' : $email_address,
-      $leadIsFreemail ? '' : $full_name_h,
-      $cc_email, $bcc_email,
-      $messageId
-    );
-  } else {
-    // -f sets the envelope sender so SPF on $emailDomain can align.
-    $sent = mail($to, $subject_h, $body, $headers, "-f {$no_reply_email}");
-  }
-
+  // 8) Send: Reply-To only for business-domain leads (FREEMAIL_FORGED_REPLYTO).
+  $sent = send_mail([
+    'to'         => $to,
+    'subject'    => $subject,
+    'html'       => $html,
+    'text'       => $text,
+    'reply_to'   => $leadIsFreemail ? '' : $email_address,
+    'reply_name' => $leadIsFreemail ? '' : $full_name,
+    'cc'         => (string) $cc_email,
+    'bcc'        => (string) $bcc_email,
+  ]);
   if (!$sent) {
     throw new FormError('Sorry, your enquiry could not be sent. Please try again later or call us.');
   }
+
+  // 9) Auto-reply to the visitor (config/autoreply.php): the email is valid,
+  //    the honeypot and the limits passed. Reply-To = the client's inbox. A
+  //    failure is logged, never shown: the lead itself has been sent.
+  if (!empty($autoreply['enabled'])) {
+    try {
+      $reply   = autoreply_email([
+        'site'     => $siteName,
+        'site_url' => $baseUrl,
+        'logo'     => $email_logo_url,
+        'brand'    => $brand,
+        'name'     => $full_name,
+        'phone'    => (string) $phone_number,
+        'email'    => (string) $emailcont,
+        'settings' => $autoreply,
+      ]);
+      $inbox   = array_values(array_filter(array_map('trim', array_merge([(string) $emailcont], explode(',', $admin_email))),
+        function ($a) { return (bool) filter_var($a, FILTER_VALIDATE_EMAIL); }));
+      $replyOk = send_mail([
+        'to'       => $email_address,
+        'subject'  => $reply['subject'],
+        'html'     => $reply['html'],
+        'text'     => $reply['text'],
+        'reply_to' => $inbox[0] ?? '',
+      ]);
+      if (!$replyOk) {
+        error_log('Form: the auto-reply could not be sent (the lead email was sent).');
+      }
+    } catch (Throwable $err) {
+      error_log('Form: the auto-reply failed: ' . $err->getMessage());
+    }
+  }
+
   form_success();
 
   // Throwable, not Exception: an Error (TypeError, missing extension) must

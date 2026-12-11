@@ -67,7 +67,7 @@ Tailwind 4 `!important` syntax is trailing: `@apply bg-black!`, not `!bg-black`.
 
 - `name="token"` — reCAPTCHA (populated by JS via `class="recaptchaResponse"`)
 - `name="honeypot"` — bot trap
-- `data-lead-form` on the `<form>` — the attribution script fills its hidden fields and `script.js` sends it with inline errors
+- `data-lead-form` on the `<form>` — the attribution script adds its one hidden field (`attribution`, JSON) and `script.js` sends it with inline errors
 
 Rename either and the form breaks **silently**: the token goes empty so every submission is rejected, or the honeypot stops firing so every bot gets through. See `.claude/skills/form-rewire/SKILL.md` before changing anything about the form.
 
@@ -125,7 +125,8 @@ include(__DIR__ . '/partials/header.php');
 index.php  thankyou.php          entry points (robots.php, sitemap.php: /robots.txt, /sitemap.xml)
 partials/  header, main, footer, lead-form, jsonld, form
 config/    config.php, env.php, functions.php, image.php, svg.php, security.php,
-           tracking.php, attribution.php, forms.php, rate-limit.php
+           tracking.php, attribution.php, lead-email.php, autoreply.php, forms.php,
+           rate-limit.php
 data/      global-content.php
 lib/       PHPMailer (bundled, no Composer)
 assets/    css/{source,min,vendor}  js/{source,min,vendor}  images  fonts

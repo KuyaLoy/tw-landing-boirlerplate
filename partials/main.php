@@ -127,7 +127,7 @@
           </div>
           <h3 class="mt-5 text-lg font-semibold text-gray-900">Form, hardened</h3>
           <p class="mt-2 text-sm leading-relaxed text-gray-600">
-            reCAPTCHA v3, honeypot, per-IP rate limit, inline errors and the 11-field lead attribution. SMTP from
+            reCAPTCHA v3, honeypot, per-IP rate limit, inline errors, the company lead attribution and an auto-reply. SMTP from
             <code class="rounded bg-gray-100 px-1 font-mono text-[0.85em]">.env</code>; falls back to native mail().
           </p>
         </article>

@@ -302,6 +302,42 @@ $meta_pixel_id = preg_match('/^\d{10,20}$/', (string) env('META_PIXEL_ID', '')) 
 $attribution_days    = max(0, (int) env('ATTRIBUTION_DAYS', '90'));
 $attribution_consent = in_array(env('ATTRIBUTION_CONSENT', 'auto'), ['auto', 'banner', 'none'], true)
     ? env('ATTRIBUTION_CONSENT', 'auto') : 'auto';
+// The attribution rules' settings (config/attribution.php attribution_config()):
+// set a key here to replace its default as a whole, e.g.
+//   'page_names'          => ['/our-prices-2025/' => 'Pricing'],   (Path line names)
+//   'referral_exclusions' => ['booking.example.net'],              (never a referral)
+//   'intent_weights', 'intent_words', 'intent_labels', 'message_fields'.
+$attribution_settings = [];
+
+// ----------------------------------------------
+// Lead email + auto-reply (partials/form.php, config/autoreply.php)
+// ----------------------------------------------
+// The brand colour: the header bar, the section title rows and the links.
+// Literal hex only (email clients ignore CSS custom properties).
+$email_brand_colour = '#1a1a1a';
+if (!preg_match('/^#([0-9a-f]{3}|[0-9a-f]{6})$/i', $email_brand_colour)) {
+    $email_brand_colour = '#1a1a1a';
+}
+// The logo on top of both emails (a PNG by URL; EMAIL_LOGO_URL in .env overrides).
+// The repo ships no PNG logo or badge: set EMAIL_LOGO_URL and EMAIL_BADGE_URL per project.
+$email_logo_url = env('EMAIL_LOGO_URL', '') ?: $site_url . 'assets/images/logo.png';
+
+// The auto-reply to the visitor, sent after the lead email. Each value block is
+// left out while it is empty. The visitor's name never goes in the subject.
+$autoreply = [
+    'enabled'     => env('AUTOREPLY', '1') !== '0',      // AUTOREPLY=0 in .env switches it off
+    'subject'     => 'Thank you for contacting {site}',  // {site} = $site
+    'rating'      => '',  // plain text, e.g. 'Rated 4.9 on Google' (no widget: an email runs no script)
+    'reviews_url' => '',  // "Read our reviews" link
+    'services'    => [],  // up to 4: [['Service name', 'https://example.com/service/'], ...]
+    'next_steps'  => [],  // up to 2: [['Book a call', 'https://example.com/book/'], ...]
+    'badge'       => [                               // in the footer of BOTH emails
+        'src'  => env('EMAIL_BADGE_URL', ''),        // badge PNG (2x) by URL; empty: the alt text as a link
+        'link' => 'https://aiims.group/like-our-work/',
+        'alt'  => 'Empowered by AIIMS',
+        'hide' => false,                             // true only when the client asked for no badge
+    ],
+];
 
 // ----------------------------------------------
 // Form protection

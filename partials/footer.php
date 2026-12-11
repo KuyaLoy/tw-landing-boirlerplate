@@ -116,13 +116,14 @@
   <?php endif; ?>
   <script src="<?= $basePath ?>assets/js/min/script.min.js?v=<?= $jscssversion; ?>" defer></script>
 
-  <!-- Form attribution (where each lead came from) + the thank-you generate_lead
-       event. First party: nothing leaves the browser until a form is sent. -->
-  <script>window.lpAttributionConfig = <?= json_encode([
-      'days'     => (string) $attribution_days,
-      'consent'  => $attribution_consent,
-      'thankYou' => $site_url . 'thankyou',
-  ], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) ?>;</script>
+  <!-- Form attribution (where each lead came from, what the visitor did) + the
+       thank-you generate_lead event. First party: nothing leaves the browser
+       until a form is sent. The rules and weights come from config/attribution.php. -->
+  <?php require_once __DIR__ . '/../config/attribution.php'; ?>
+  <script>window.lpAttributionConfig = <?= json_encode(
+      attribution_script_config((int) $attribution_days, (string) $attribution_consent, $site_url . 'thankyou', (string) $site),
+      JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+  ) ?>;</script>
   <script src="<?= $basePath ?>assets/js/min/attribution.min.js?v=<?= $jscssversion; ?>" defer></script>
 
   <!-- Live-edit JS loads LAST to override all compiled scripts (for quick edits without rebuild) -->

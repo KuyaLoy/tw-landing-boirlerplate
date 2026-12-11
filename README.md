@@ -336,7 +336,9 @@ project/
 │   ├── image.php / svg.php  ← imgx(), svgx(), svg_inline(), icon()
 │   ├── security.php         ← Security headers + CSP (sent from PHP)
 │   ├── tracking.php         ← GTM / GA4 / Meta Pixel from .env
-│   ├── attribution.php      ← The 11 lead-attribution rows for the email
+│   ├── attribution.php      ← Lead attribution: checks, channel, intent score, record
+│   ├── lead-email.php       ← The lead email's intent line and two sections
+│   ├── autoreply.php        ← The auto-reply to the visitor
 │   ├── forms.php            ← Inline form errors (JSON or redirect back)
 │   └── rate-limit.php       ← Per-IP form rate limit (files in storage/)
 │
@@ -513,14 +515,62 @@ The form is `partials/lead-form.php` (include it where the form goes); `partials
 - **Checks in this order:** per-IP attempt limit, honeypot, every field at once, reCAPTCHA v3 (score 0.5), per-IP send limit, then the email. Fields are checked before reCAPTCHA, so a typo doesn't burn the single-use token.
 - **Inline errors, with or without JavaScript.** With JS (`script.js`) the form posts with `fetch` and each error appears under its field, focus on the first one. Without JS the handler sends the visitor back to the form (303) with the same errors and their typed values (kept for one request in a session that only starts on this error path). No `alert()`, no `history.back()`.
 - **Rate limit:** `FORM_RATE_LIMIT` sends and `FORM_RATE_ATTEMPTS` posts per IP per `FORM_RATE_WINDOW` seconds (defaults 5 / 30 / 600), kept as small files in `storage/ratelimit/` (IP stored only as a salted hash). A bot that fills the honeypot gets the normal success answer and no email.
-- **Lead attribution (company standard, 11 fields):** `assets/js/source/attribution.js` remembers the first visit and the latest campaign visit (UTM tags, gclid / gbraid / wbraid / fbclid / msclkid / gad_campaignid, landing page, referrer) in the visitor's browser and fills hidden fields on every `data-lead-form` form. The server checks them (`config/attribution.php`) and adds a **Lead Attribution** table to the email: Lead Source, Google Ads Campaign ID, Google Click ID, Landing Page, Referrer, Lead Source Date, Form Submitted From, First Touch Source, First Visit Date, First Touch Landing Page, First Touch Referrer, then the UTM / click-id rows that are present. An empty value shows "none". Nothing leaves the browser until the form is sent. Consent: `ATTRIBUTION_CONSENT` (`auto` reads Google Consent Mode; `banner` waits for `window.lpConsent(true|false)`; `none`).
-- **Email:** `mail()` by default, PHPMailer SMTP when `SMTP_HOST` is set (see above). Multipart text + HTML, header-injection safe.
+- **Lead attribution (company standard):** `assets/js/source/attribution.js` keeps, in the visitor's browser, the first visit, the latest campaign visit (UTM tags, gclid / gbraid / wbraid / msclkid / fbclid / ttclid / li_fat_id / gad_campaignid, landing page, referrer; each kept `ATTRIBUTION_DAYS` from its own time) and the journey since the last enquiry (visits, engaged time, pages and their names, device, clicks, earlier enquiries). It posts them in **one** hidden field, `attribution` (JSON), on every `data-lead-form` form. The server (`config/attribution.php`) checks them (allow-list, caps, personal values out of addresses, a forged plain field never wins) and works out the channel (the standard's nine rules: Paid Search, Paid Social, Email, AI Assistant, Organic Search, Organic Social, Other campaign, Referral, Direct), the ad platform from the click id, and the **intent score** (0 to 100: engaged time, pages, visits, the message's length and timing/budget words; HOT LEAD at 40+, WARM LEAD 20 to 39, NEW LEAD under 20). Nothing leaves the browser until the form is sent. Without JavaScript the form page's own address still gives its tags. Consent: `ATTRIBUTION_CONSENT` (`auto` reads Google Consent Mode; `banner` waits for `window.lpConsent(true|false)`; `none`).
+- **The lead email** (`config/lead-email.php`), in the standard's format:
+
+  ```
+  HOT LEAD · Intent 45/100                                   first line
+  (the form's rows: Full Name, Email Address, Contact Number, Notes; no Page or Received row)
+  Where this lead came from
+  Source: Paid Search (Google Ads)
+  Campaign: Acme-Generic
+  Keyword: blocked drain                                     only when set
+  Ad: Banner-A                                               utm_content, paid channels only
+  Landing page: https://example.com/offer/?utm_source=...    a link only on the site's own host
+  Referral URL: https://www.example.org/list                 plain text, when there is a referrer
+  First visit: 26 Nov (12 days ago) via Organic Search       only when it differs from the latest visit
+  What they did
+  3 visits · 6m 40s engaged · 7 pages
+  Path: Home → Services → Pricing → About → Reviews → Contact +1 more
+  Device: Mobile
+  Clicked: Phone                                             only with click data
+  Sent from: Contact page (Lead form) · Tue 9 Dec, 2:14 pm   SITE_TIMEZONE
+  Previous enquiry: 2 Dec                                    only when there is one
+  ```
+
+  A row without a value is left out; no page-script data says "Not recorded" once. The footer carries the agency badge, the same one as the auto-reply (`$autoreply['badge']`). The section title rows use `$email_brand_colour` (config.php; black or white text, whichever reads better). The plain-text part ends with the **lead record** for a CRM or spreadsheet that reads the email: the standard's eleven names (`lead_source`, `google_ads_campaign_id`, `google_click_id`, `landing_page`, `referrer`, `lead_source_date`, `form_submitted_from`, `first_touch_source`, `first_visit_date`, `first_touch_landing_page`, `first_touch_referrer`; empty = `none`) then `lead_channel`, `lead_platform`, `intent_score`, `visits`, `engaged_seconds`, `pages_viewed`, `page_path`, `device`, `previous_enquiries`, every value guarded against spreadsheet formulas. Settings (weights, words, labels, page names, referral exclusions, host lists): `$attribution_settings` in `config.php`; the browser gets the same values.
+- **The auto-reply to the visitor** (`config/autoreply.php`, the company standard: every form sends one), sent after the lead email by the same transport, only once the honeypot, the checks and the limits passed: the logo on top (`EMAIL_LOGO_URL`, default `assets/images/logo.png`), "Hi <name>," (at most 40 characters; the name never goes in the subject), the thank-you line, the client's phone and email (`$phone_number`, `$emailcont`; each left out when empty), the value blocks, the sign-off and the agency badge at the bottom. Reply-To is the client's inbox (`$emailcont`, else the first `FORM_ADMIN_EMAIL`). A failed auto-reply is logged, never shown to the visitor. Settings in `$autoreply` (config.php):
+
+  | Key | What | Empty |
+  |---|---|---|
+  | `enabled` | `AUTOREPLY=0` in `.env` switches it off | on by default |
+  | `subject` | `{site}` = `$site` (no name placeholder) | |
+  | `rating`, `reviews_url` | "Rated 4.9 on Google · Read our reviews" (text, no widget) | block left out |
+  | `services` | up to 4 `['Name', 'https://...']` links | block left out |
+  | `next_steps` | up to 2 `['Book a call', 'https://...']` links | block left out |
+  | `badge` | in the footer of both emails: `src` (`EMAIL_BADGE_URL`, a PNG at 2x), `link`, `alt`, `hide` (only when the client asked) | no image: the alt text as the link |
+
+**Images: set both URLs on every project.** The boilerplate ships no PNG logo or badge, so `EMAIL_LOGO_URL` (else `assets/images/logo.png` must exist) and `EMAIL_BADGE_URL` must point at real PNGs, or the emails show the alt text instead of the images.
+
+- **Email:** `mail()` by default, PHPMailer SMTP when `SMTP_HOST` is set (see above). Multipart text + HTML for both emails, every header value stripped of line breaks (no header injection), every value HTML-escaped.
 - **Success:** redirect to `thankyou`, which pushes one `generate_lead` event (see **Tracking**).
-- **Posting from a non-PHP page** (static HTML, a Next.js export on the same host): errors come back in the query, `?form_error=<code>&form_fields=<name,name>#lead-form`, where code is `invalid`, `rate_limited`, `verify_failed`, `not_configured`, `send_failed` or `server_error`. With `Accept: application/json` the answer is `{"ok": false, "code": "...", "message": "...", "errors": {"field": "message"}}` (success: `{"ok": true, "redirect": ".../thankyou"}`). Without JS the success answer is a 303 to `thankyou`. The handler needs `config/config.php`, `env.php`, `security.php`, `forms.php`, `attribution.php`, `rate-limit.php`, `data/global-content.php` and `lib/PHPMailer/` (SMTP only).
+- **Posting from a non-PHP page** (static HTML, a Next.js export on the same host): errors come back in the query, `?form_error=<code>&form_fields=<name,name>#lead-form`, where code is `invalid`, `rate_limited`, `verify_failed`, `not_configured`, `send_failed` or `server_error`. With `Accept: application/json` the answer is `{"ok": false, "code": "...", "message": "...", "errors": {"field": "message"}}` (success: `{"ok": true, "redirect": ".../thankyou"}`). Without JS the success answer is a 303 to `thankyou`. The handler needs `config/config.php`, `env.php`, `security.php`, `forms.php`, `attribution.php`, `lead-email.php`, `autoreply.php`, `rate-limit.php`, `data/global-content.php` and `lib/PHPMailer/` (SMTP only).
 
-**Load-bearing names, never rename:** `name="token"` + `class="recaptchaResponse"`, `name="honeypot"`, the `data-lead-form` attribute, and the field names `full_name`, `email`, `contact_number`, `notes` (change them in `form.php` too). Only one form per page carries `id="lead-form"` (the no-JS error redirect scrolls to it).
+**Load-bearing names, never rename:** `name="token"` + `class="recaptchaResponse"`, `name="honeypot"`, the `data-lead-form` attribute, the field names `full_name`, `email`, `contact_number`, `notes` (change them in `form.php` too; `notes` is also the intent score's message, `message_fields`), and `form_name` (the Sent from line; keep it equal to `data-form-name`). Only one form per page carries `id="lead-form"` (the no-JS error redirect scrolls to it).
 
-**Test locally without sending mail:** in `.env` on a local host set `MAIL_DRY_RUN=1` and leave `RECAPTCHA_SECRET_KEY` empty. The form then skips the captcha and writes each email to `storage/mail/*.eml`. Open the page with `?utm_source=test&gclid=TEST`, send the form, and check the Lead Attribution rows in the `.eml`. Both switches are ignored on a live host (there, an empty secret refuses every submission).
+**Test locally without sending mail:** in `.env` on a local host set `MAIL_DRY_RUN=1` and leave `RECAPTCHA_SECRET_KEY` empty. The form then skips the captcha and writes each email to `storage/mail/*.eml`: the lead email AND the auto-reply (two files per send). Open the page with `?utm_source=google&utm_medium=cpc&utm_campaign=TEST&gclid=TEST`, look at two more pages, send the form with a message that says "quote", and check the `.eml` files: the intent line first, Source `Paid Search (Google Ads)`, the Path, Sent from in your time zone, the lead record at the end of the text part; the auto-reply to the visitor's address with the logo, the badge and no name in the subject. `npm test` runs the same checks (`tests/attribution.test.mjs`, needs the `php` CLI). Both switches are ignored on a live host (there, an empty secret refuses every submission).
+
+### Upgrading a page built on v2.2.0 or older
+
+The form contract changed in v2.3.0: the browser posts one `attribution` JSON field instead of the old hidden fields, and the server ignores the old plain names. Copy these files from v2.3.0 together (never one without the others):
+
+- `config/attribution.php`, `config/lead-email.php`, `config/autoreply.php` (the last two are new)
+- `partials/form.php`, `partials/footer.php` (prints the settings), `partials/lead-form.php` (or add `<input type="hidden" name="form_name" value="Lead form">` to your own form)
+- `assets/js/source/attribution.js` and `assets/js/min/attribution.min.js` (or rebuild with `npm run build`)
+- `config/config.php`: add the `$attribution_settings`, `$email_brand_colour`, `$email_logo_url` and `$autoreply` block (below `$attribution_consent`) and set the brand colour; keep the rest of your config.
+- `.env` (new): `AUTOREPLY` (`0` = off), `EMAIL_LOGO_URL`, `EMAIL_BADGE_URL` (set both URLs for the images to show).
+
+Then send a dry-run lead (above) and check both `.eml` files. A visitor's stored visits from the old script carry over once.
 
 ---
 
@@ -539,10 +589,11 @@ Don't set `GA4_ID` or `META_PIXEL_ID` for tags that already live in the GTM cont
 **The conversion:** after the server accepts a form, the thank-you page pushes **one** event to the dataLayer:
 
 ```js
-{ event: 'generate_lead', form_name: 'Lead form', lead_source: 'google', lead_medium: 'cpc' }
+{ event: 'generate_lead', form_name: 'Lead form', lead_source: 'google', lead_medium: 'cpc',
+  lead_channel: 'Paid Search', intent_score: 45 }
 ```
 
-In GTM, fire the GA4 `generate_lead` event, the Google Ads conversion and the Meta `Lead` event on a Custom Event trigger `generate_lead`. Without GTM, the page calls `gtag('event', 'generate_lead')` and `fbq('track', 'Lead')` itself. A refresh or a direct visit to the thank-you page pushes nothing.
+`lead_channel` and `intent_score` use the same rules and weights as the lead email (GA4 audiences by channel or intent: add them as event parameters in the tag). In GTM, fire the GA4 `generate_lead` event, the Google Ads conversion and the Meta `Lead` event on a Custom Event trigger `generate_lead`. Without GTM, the page calls `gtag('event', 'generate_lead')` and `fbq('track', 'Lead')` itself. A refresh or a direct visit to the thank-you page pushes nothing.
 
 ---
 
