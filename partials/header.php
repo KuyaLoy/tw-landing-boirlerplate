@@ -29,12 +29,14 @@ if (function_exists('form_flash_take')) {
   <?php
   // $site = the brand, $page_title = this page (set after requiring config.php).
   // Every value is escaped: a quote or "<" in a title can no longer break the tag.
-  $metaTitle = implode(' | ', array_filter([trim((string) $page_title), trim((string) $site)], 'strlen'));
+  // Global values: {phone} and the like in the title or description become their value (plain text, then e()).
+  $metaTitle = tokens(implode(' | ', array_filter([trim((string) $page_title), trim((string) $site)], 'strlen')), false);
+  $metaDesc  = tokens((string) $description, false);
   $ogImage   = $site_url . 'ogimage.png';
   ?>
   <!-- Open Graph Meta Tags (for social sharing) -->
   <meta property="og:title" content="<?= e($metaTitle) ?>" />
-  <meta property="og:description" content="<?= e($description) ?>" />
+  <meta property="og:description" content="<?= e($metaDesc) ?>" />
   <meta property="og:image" content="<?= e($ogImage) ?>" />
   <meta property="og:url" content="<?= e($canonical) ?>" />
   <meta property="og:image:width" content="1200" />
@@ -44,7 +46,7 @@ if (function_exists('form_flash_take')) {
 
   <!-- HTML Meta Tags -->
   <title><?= e($metaTitle) ?></title>
-  <meta name="description" content="<?= e($description) ?>">
+  <meta name="description" content="<?= e($metaDesc) ?>">
   <meta name="author" content="<?= e($site) ?>">
 
   <!-- Twitter Meta Tags -->
@@ -52,7 +54,7 @@ if (function_exists('form_flash_take')) {
   <meta property="twitter:domain" content="<?= e($domain) ?>">
   <meta property="twitter:url" content="<?= e($canonical) ?>">
   <meta name="twitter:title" content="<?= e($metaTitle) ?>">
-  <meta name="twitter:description" content="<?= e($description) ?>">
+  <meta name="twitter:description" content="<?= e($metaDesc) ?>">
   <meta name="twitter:image" content="<?= e($ogImage) ?>">
 
   <?php

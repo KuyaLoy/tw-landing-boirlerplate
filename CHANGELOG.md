@@ -14,8 +14,9 @@ the landing-page Next.js starter.
   Built-ins `{phone}`, `{tel}`, `{email}`, `{year}` from `config/config.php`; custom values in `$global_values` in
   `data/global-content.php`. A built-in wins over a custom value of the same name; an empty built-in or an unknown
   token stays as typed so QA sees it; values are escaped for HTML unless `$html` is false.
+- `partials/header.php` (title, description, Open Graph, X) and `partials/jsonld.php` print through `tokens()`.
 - `CLAUDE.md` and `README.md`: content and SEO text use the token, never the typed value.
-- `tests/global-values.test.mjs`: 5 tests.
+- `tests/global-values.test.mjs`: 6 tests.
 
 ## v2.3.0 (2026-12-11)
 

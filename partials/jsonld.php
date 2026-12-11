@@ -76,6 +76,12 @@ if (!isset($jsonld) || $jsonld !== false) {
 }
 
 if ($jsonldNodes):
+    // Global values: {phone} and the like in any value become their value (plain text; json_encode escapes it).
+    array_walk_recursive($jsonldNodes, static function (&$v) {
+        if (is_string($v)) {
+            $v = tokens($v, false);
+        }
+    });
     $jsonldDoc = ['@context' => 'https://schema.org', '@graph' => $jsonldNodes];
     // JSON_HEX_TAG keeps "</script>" in any value from closing the tag.
 ?>

@@ -67,3 +67,30 @@ test("every page has tokens(): config/functions.php loads it", () => {
   assert.match(fs.readFileSync(path.join(root, "config", "functions.php"), "utf8"), /require_once __DIR__ \. '\/global-values\.php';/);
   assert.match(fs.readFileSync(path.join(root, "data", "global-content.php"), "utf8"), /^\$global_values = \[/m);
 });
+
+test("the head and the JSON-LD print titles, descriptions and structured data through tokens()", { skip }, () => {
+  const header = fs.readFileSync(path.join(root, "partials", "header.php"), "utf8");
+  assert.match(header, /\$metaTitle = tokens\(.*, false\);/);
+  assert.match(header, /\$metaDesc {2}= tokens\(\(string\) \$description, false\);/);
+  assert.doesNotMatch(header, /e\(\$description\)/);
+  const file = path.join(tmp, `jsonld${n++}.php`);
+  fs.writeFileSync(
+    file,
+    `<?php define('LP_APP', true); putenv('SITE_TIMEZONE=Australia/Sydney');
+$phone_number = "1300 000 000"; $href_phone_number = ""; $emailcont = "hello@example.com";
+$global_values = ["price_day_pass" => "$25 & up"];
+$site = "Example"; $site_url = "https://example.test/";
+$business = ["name" => "Example", "telephone" => "{phone}", "priceRange" => "From {price_day_pass}"];
+$faqs = ["How much?" => "A day pass is {price_day_pass}. {unknown_x}"];
+require ${JSON.stringify(path.join(root, "config", "env.php").replace(/\\/g, "/"))};
+require ${JSON.stringify(path.join(root, "config", "global-values.php").replace(/\\/g, "/"))};
+require ${JSON.stringify(path.join(root, "partials", "jsonld.php").replace(/\\/g, "/"))};`
+  );
+  const r = spawnSync("php", [file], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const doc = JSON.parse(r.stdout.replace(/^[\s\S]*?<script type="application\/ld\+json">/, "").replace(/<\/script>[\s\S]*$/, ""));
+  const [biz, faq] = doc["@graph"];
+  assert.equal(biz.telephone, "1300 000 000");
+  assert.equal(biz.priceRange, "From $25 & up");
+  assert.equal(faq.mainEntity[0].acceptedAnswer.text, "A day pass is $25 & up. {unknown_x}");
+});
