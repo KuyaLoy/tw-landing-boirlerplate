@@ -83,6 +83,20 @@ Rename either and the form breaks **silently**: the token goes empty so every su
 - `svg_inline()` emits raw markup — only ever inline SVGs you control.
 - Set `ALLOWED_HOSTS` in `.env` for production. Left blank, host-header injection protection is **off**, and `$_SERVER['HTTP_HOST']` flows into canonical URLs, OG tags, and the outgoing email `From:`.
 
+### Global values
+
+A value shown in more than one place (phone, email, a price, the hours) is a token, `{name}`. Content and SEO text (titles, descriptions, FAQ answers, JSON-LD) use the token, **never the typed value**, so one change shows everywhere. Print with `tokens()` (`config/global-values.php`, loaded by `functions.php`):
+
+```php
+<p><?= tokens('Call {phone} for a {price_day_pass} day pass.') ?></p>   <!-- values escaped for HTML -->
+<a href="tel:<?= tokens('{tel}') ?>"><?= tokens('{phone}') ?></a>
+<meta name="description" content="<?= e(tokens($description, false)) ?>">   <!-- plain text, then escaped -->
+```
+
+- Built-ins (from `config/config.php`, never set elsewhere): `{phone}` (`$phone_number`), `{tel}` (digits and `+` only, for `tel:` links), `{email}` (`$emailcont`), `{year}`.
+- Custom values: `$global_values` in `data/global-content.php`, e.g. `'price_day_pass' => '$25'`. Names: lowercase `a-z`, `0-9`, `_`.
+- A built-in wins over a custom value of the same name. An unknown token, or a built-in still empty, stays as typed: find it in QA, never blank it.
+
 ### Email
 
 Body is a `<<<HTML` heredoc. **Heredocs do not execute PHP tags** — a `<?=` echo tag inside one lands in the client's inbox as literal source. Interpolate with `{$var}`, and escape *before* the heredoc into a separate variable.
@@ -126,7 +140,7 @@ index.php  thankyou.php          entry points (robots.php, sitemap.php: /robots.
 partials/  header, main, footer, lead-form, jsonld, form
 config/    config.php, env.php, functions.php, image.php, svg.php, security.php,
            tracking.php, attribution.php, lead-email.php, autoreply.php, forms.php,
-           rate-limit.php
+           rate-limit.php, global-values.php (tokens())
 data/      global-content.php
 lib/       PHPMailer (bundled, no Composer)
 assets/    css/{source,min,vendor}  js/{source,min,vendor}  images  fonts

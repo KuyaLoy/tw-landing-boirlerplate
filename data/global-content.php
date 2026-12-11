@@ -36,6 +36,17 @@ if (!defined('LP_APP')) {
     exit;
 }
 
+// ----------------------------------------------
+// Global values: custom tokens for content and SEO text (config/global-values.php)
+// ----------------------------------------------
+// Write {name} in the copy, never the typed value, so one change here shows
+// everywhere; print it with tokens('Day pass {price_day_pass}'). Built-ins (never
+// set here): {phone}, {tel}, {email}, {year}. Names: lowercase a-z, 0-9 and _.
+$global_values = [
+    // 'price_day_pass' => '$25',
+    // 'hours'          => 'Mon to Fri, 8am to 5pm',
+];
+
 
 // ----------------------------------------------
 // Structured data (partials/jsonld.php prints it as JSON-LD in <head>)

@@ -3,6 +3,20 @@
 Versions are git tags (`v2.1.0`). Each new landing page starts from the latest tag. Sites already built from an older
 version are not changed by a new one: port a fix by hand when a site needs it.
 
+## v2.4.0 (2026-12-11)
+
+Global values (the dev meeting, 11 Dec 2026): a value used in more than one place (phone, email, a price, the hours)
+is written once and shown everywhere through a token, `{phone}`. Same token names as convert-to-wordpress 0.17.0 and
+the landing-page Next.js starter.
+
+### Added
+- `config/global-values.php` (loaded by `config/functions.php`): `global_values()` and `tokens($text, $html = true)`.
+  Built-ins `{phone}`, `{tel}`, `{email}`, `{year}` from `config/config.php`; custom values in `$global_values` in
+  `data/global-content.php`. A built-in wins over a custom value of the same name; an empty built-in or an unknown
+  token stays as typed so QA sees it; values are escaped for HTML unless `$html` is false.
+- `CLAUDE.md` and `README.md`: content and SEO text use the token, never the typed value.
+- `tests/global-values.test.mjs`: 5 tests.
+
 ## v2.3.0 (2026-12-11)
 
 The company's attribution standard in the lead email, and an auto-reply to the visitor on every send. Ported from the

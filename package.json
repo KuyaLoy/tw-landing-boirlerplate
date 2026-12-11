@@ -1,6 +1,6 @@
 {
   "name": "boilerplate-final-tw",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Boilerplate with Tailwind CSS 4 and PostCSS",
   "scripts": {
     "dev": "node build.js --watch --dev",

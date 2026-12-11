@@ -287,6 +287,8 @@ That's it — body text, Tailwind's `font-brand` utility, and any `var(--brand-f
 
 Add shared content variables here (e.g., repeating text, phone numbers) to reuse across pages. It also holds the structured data: `$business` (or `$business_locations` for several sites) and `$faqs`. See **SEO** below.
 
+**Global values:** content and SEO text use a token, never the typed value: `<?= tokens('Call {phone}') ?>`. Built-ins `{phone}`, `{tel}`, `{email}`, `{year}` come from `config.php`; custom ones (`{price_day_pass}`) go in `$global_values` here. A built-in wins over a custom value of the same name; an unknown token stays as typed. Rules: `CLAUDE.md` > Global values.
+
 ### 7. Vendor Scripts — `$useSwiper` / `$useAos`
 
 The boilerplate includes Swiper (sliders) and AOS (scroll animations) as vendor libraries, but loads them **only on pages that opt in**. The default in `config.php` is off, so a stripped landing page ships zero vendor JS/CSS (~185 KB saved).

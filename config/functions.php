@@ -27,6 +27,7 @@ require_once __DIR__ . '/image.php';
 require_once __DIR__ . '/svg.php';
 require_once __DIR__ . '/tracking.php';
 require_once __DIR__ . '/forms.php';
+require_once __DIR__ . '/global-values.php';
 
 if (!function_exists('e')) {
     /**
