@@ -122,8 +122,10 @@ function qp_encode(string $s): string
  * the HTML, so a redesign of the HTML can never degrade the text part).
  *
  * The intent line comes first, then the form's rows, the two attribution
- * sections and, last, the lead record (the standard's eleven names and the
- * columns after them, CSV-safe) for a CRM or spreadsheet that reads the email.
+ * sections and, before the signature, the lead record ("— Lead record —",
+ * then "Label: value": the standard's eleven, then the columns, CSV-safe) for
+ * a CRM or spreadsheet that reads the email; the same block as the landing
+ * page skill's Next.js starter.
  *
  * @param array<string, string> $record attribution_record()
  */
@@ -142,11 +144,12 @@ function build_plain_text(array $fields, string $siteName, string $replyNotice, 
   }
   $out .= "\n" . $sections . "\n";
   $out .= "\nPlease follow up with this prospect at your earliest convenience.\n\n";
-  $out .= "--\n" . $siteName . "\n";
-  $out .= "\nLead record\n" . str_repeat('-', 40) . "\n";
+  $labels = attribution_standard() + attribution_columns();
+  $out   .= "— Lead record —\n";
   foreach ($record as $name => $value) {
-    $out .= $name . ': ' . $value . "\n";
+    $out .= ($labels[$name] ?? $name) . ': ' . $value . "\n";
   }
+  $out .= "\n--\n" . $siteName . "\n";
   return $out;
 }
 

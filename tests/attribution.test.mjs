@@ -249,8 +249,15 @@ test("dry run: partials/form.php writes the lead email and the auto-reply", { sk
   assert.match(lead.text, /^HOT LEAD · Intent 65\/100\n/);
   assert.ok(lead.text.includes("— Where this lead came from —\nSource: Paid Search (Google Ads)\n"));
   assert.ok(lead.text.includes("Sent from: Contact page (Lead form) · "));
-  assert.ok(lead.text.includes("\nLead record\n") && lead.text.includes("\nlead_source: Paid Search (Google Ads)\n")
-    && lead.text.includes("\nintent_score: 65\n"));
+  const record = lead.text.slice(lead.text.indexOf("\n— Lead record —\n") + 1, lead.text.indexOf("\n\n--\n"));
+  const recordLines = record.split("\n");
+  assert.equal(recordLines[0], "— Lead record —");
+  assert.deepEqual(recordLines.slice(1).map((l) => l.slice(0, l.indexOf(": "))), ["Lead Source", "Google Ads Campaign ID",
+    "Google Click ID", "Landing Page", "Referrer", "Lead Source Date", "Form Submitted From", "First Touch Source",
+    "First Visit Date", "First Touch Landing Page", "First Touch Referrer", "Lead Channel", "Lead Platform",
+    "Intent Score", "Visits", "Engaged Seconds", "Pages Viewed", "Page Path", "Device", "Previous Enquiries"]);
+  assert.ok(record.includes("\nLead Source: Paid Search (Google Ads)\n") && record.includes("\nIntent Score: 65\n"));
+  assert.ok(lead.text.endsWith("\n--\nAcme Plumbing\n"), "the signature closes the text part");
 
   assert.equal(reply.subject, "Thank you for contacting Acme Plumbing");
   assert.equal(reply.replyTo, "<team@example.com>");

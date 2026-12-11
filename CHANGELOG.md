@@ -23,8 +23,9 @@ convert-to-wordpress kit (0.16.0): same contract, rules and format.
 - Lead email (`config/lead-email.php`): the intent line first, the form's rows, then "Where this lead came from"
   and "What they did" in the doc's format, each row only with a value; the landing page is a link only on the
   site's own host. Title rows in `$email_brand_colour` (config.php, was a hard-coded `#1a1a1a` in form.php). The
-  plain-text part ends with the lead record: the standard's eleven names, then lead_channel, lead_platform,
-  intent_score, visits, engaged_seconds, pages_viewed, page_path, device, previous_enquiries, formula-guarded.
+  plain-text part ends, before the signature, with "— Lead record —" and "Label: value" lines (the landing page
+  skill's format): the standard's eleven (Lead Source ... First Touch Referrer), then Lead Channel, Lead Platform,
+  Intent Score, Visits, Engaged Seconds, Pages Viewed, Page Path, Device, Previous Enquiries, formula-guarded.
 - New auto-reply (`config/autoreply.php`): logo on top, "Hi <name>," (40 characters, never in the subject), the
   client's phone and email, rating + reviews link, up to 4 service links, up to 2 next-step links (each block hidden
   when empty), the agency badge at the bottom (also in the lead email's footer; set `EMAIL_LOGO_URL` and
