@@ -3,6 +3,14 @@
 Versions are git tags (`v2.1.0`). Each new landing page starts from the latest tag. Sites already built from an older
 version are not changed by a new one: port a fix by hand when a site needs it.
 
+## v2.4.1 (2026-12-31)
+
+### Fixed
+- `partials/form.php`: an Australian phone number typed with its country code (`+61 412 345 678`, `0061 ...`,
+  `+61 (0)412 ...`) was refused, so that visitor could not send the form. It is taken as `0412345678` now. Numbers of
+  other countries and wrong lengths are refused as before. An existing site: add the second `$contact_number` line.
+- `tests/attribution.test.mjs`: 1 test more.
+
 ## v2.4.0 (2026-12-11)
 
 Global values (the dev meeting, 11 Dec 2026): a value used in more than one place (phone, email, a price, the hours)

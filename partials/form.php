@@ -374,6 +374,8 @@ try {
   // Length caps stop a bot posting megabytes into the email body.
   $full_name       = mb_substr(trim((string) ($_POST['full_name'] ?? '')), 0, 200);
   $contact_number  = preg_replace('/\D+/', '', trim((string) ($_POST['contact_number'] ?? '')));
+  // +61 412 345 678, 0061 ... and +61 (0)412 ... are 0412 345 678.
+  $contact_number  = preg_replace('/^(?:0011|00)?610?(?=[23478]\d{8}$)/', '0', $contact_number);
   $email_address   = mb_substr(trim((string) ($_POST['email'] ?? '')), 0, 254); // RFC 5321 max
   $notes           = mb_substr(trim((string) ($_POST['notes'] ?? '')), 0, 5000);
 

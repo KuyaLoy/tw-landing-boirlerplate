@@ -265,6 +265,20 @@ test("dry run: partials/form.php writes the lead email and the auto-reply", { sk
   assert.match(reply.text, /^Hi Sam Test,\n/);
 });
 
+test("dry run: an Australian number typed with its country code is taken as the local one", { skip: !hasPhp && "needs php" }, () => {
+  const send = (contact_number) => dryRun({ full_name: "Sam", email: "sam@example.com", contact_number }, "http://localhost/", "AUTOREPLY=0\n");
+  for (const typed of ["+61 412 345 678", "61412345678", "0061 412 345 678", "0011 61 412 345 678", "+61 (0)412 345 678", "0412 345 678"]) {
+    const { answer, mails } = send(typed);
+    assert.equal(answer.ok, true, typed);
+    assert.ok(mails[0].text.includes("Contact Number: 0412345678"), typed);
+  }
+  for (const typed of ["+61 512 345 678", "+61 412 345 67", "+61 412 345 6789", "+1 412 345 6789", "+64 21 234 5678"]) {
+    const { answer, mails } = send(typed);
+    assert.notEqual(answer.ok, true, typed);
+    assert.equal(mails.length, 0, typed);
+  }
+});
+
 test("dry run: a filled honeypot sends nothing; the auto-reply switch", { skip: !hasPhp && "needs php" }, () => {
   const post = { full_name: "Sam", email: "sam@example.com", contact_number: "0412345678" };
   const bot = dryRun({ ...post, honeypot: "x" }, "http://localhost/");
